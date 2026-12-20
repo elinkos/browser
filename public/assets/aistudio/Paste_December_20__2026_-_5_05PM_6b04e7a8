@@ -1,0 +1,908 @@
+# 思页浏览器（Android）开发文档
+
+> 工程目录：BrowserAndroid/`
+> 文档基于源码静态梳理，版本 `0.3.0`（versionCode 3）。
+> 本文覆盖：品牌设定、构建配置、架构分层、核心运行时、功能清单、数据存储、设置项、同步/AI/广告过滤子系统、UI 规范与已知缺口。
+
+---
+
+## 1. 项目定位
+
+| 项目 | 内容 |
+| --- | --- |
+| 产品形态 | 基于 Android 系统 WebView 的移动端浏览器 |
+| 技术路线 | Kotlin + Jetpack Compose（单 Activity、单 `app` 模块） |
+| 命名空间 / 包名 | `cc.csci.browser` |
+| 版本 | `0.3.0`（versionCode 3） |
+| 最低系统 | Android 8.0（API 26） |
+| 目标系统 | Android 15（API 35） |
+| 授权 | 仓库层面为 GPL-3.0-only（见仓库根 `LICENSE`），App 内暂无许可声明页 |
+
+**定位小结**：本地优先的轻量浏览器，强调多空间隔离、广告过滤、用户脚本、阅读模式、AI 辅助（自带 Key，OpenAI 兼容接口）与 WebDAV / 自建 Personal Server 同步；不依赖任何官方云账号。
+
+---
+
+## 2. 品牌与标识
+
+### 2.1 命名现状（重要）
+
+当前 Android 工程存在三套并存的命名，二次开发前必须明确：
+
+| 层面 | 实际值 |
+| --- | --- |
+| 仓库 / 目录 | `csci-browser` / `CsciBrowserAndroid` |
+| Gradle 工程名 | `CscirowserAndroid` |
+| 包名 / namespace | `cc.csci.browser` |
+| 应用类 / 主题 | `CsciApp` / `Theme.CsciBrowser` |
+| 内部数据文件前缀 | `csci_settings`、`csci_spaces`、`csci_ai_settings` 等 |
+| 对外品牌名（中文） | **思页浏览器** |
+| 对外品牌名（英文） | **CSCI Browser** |
+| 官网 | `https://browser.csci.cc` |
+
+即：**代码基础设施统一为 "Csci" 命名，用户可见品牌是 "思页浏览器 / CSCI Browser"**。UI 文案中统一使用品牌名。
+
+### 2.2 文案资产
+
+- 中文（默认语言，`res/values/strings.xml`）
+  - `app_name`：思页浏览器
+  - `app_slogan`：悦于思 · 阅于页
+- 英文（`res/values-en/strings.xml`）
+  - `app_name`：CSCI Browser
+  - `app_slogan`：Think with delight · Read with ease
+- AI 系统提示词同样以 “CSCI Browser (思页浏览器)” 自称（`core/ai/AiPrompts.kt:28`）。
+- 主页 Logo：圆形品牌色底 + 硬编码汉字 **「思」**（`ui/home/HomeScreen.kt:116`）。
+
+### 2.3 图标与启动
+
+- 仅提供自适应图标，无 PNG mipmap：
+  - `res/mipmap-anydpi-v26/ic_launcher.xml`
+  - 前景：`res/drawable/ic_launcher_foreground.xml`（白色页面 + 折角 + 三个蓝点，108×108）
+  - 背景色：`#2563EB`（规划改为青碧，见 12.1）
+- 启动窗口背景即品牌底色：浅色 `#FAFAFA`、深色 `#101014`（`res/values(-night)/colors.xml`）。
+- 未使用 SplashScreen API，无独立启动页。
+- 主题：`Theme.CsciBrowser`，父主题 `android:Theme.Material.Light.NoActionBar`（深色为 `Material.NoActionBar`），状态栏/导航栏透明，`enableEdgeToEdge()` 全面屏。
+
+### 2.4 关于页
+
+设置 → 关于，包含：应用名、标语、官网入口、导出崩溃日志、版本号（运行时取自 `PackageManager`）。**无 GPL 许可链接、无 GitHub / Telegram 等社区入口**，与仓库根 README 的品牌资产不同步（若需对外发布，建议补齐）。
+
+---
+
+## 3. 技术栈与构建配置
+
+### 3.1 版本目录（`gradle/libs.versions.toml`）
+
+| 组件 | 版本 |
+| --- | --- |
+| AGP | 8.9.1 |
+| Kotlin | 2.1.20（android / compose / serialization） |
+| KSP | 2.1.20-1.0.31 |
+| Gradle Wrapper | 8.11.1（⚠ 当前指向 `file:///D:/AndroidDev/downloads/gradle-8.11.1-bin.zip`，换机需改回官方 distributionUrl） |
+| Compose BOM | 2024.12.01 |
+| Navigation Compose | 2.8.5 |
+| Lifecycle | 2.8.7 |
+| Activity Compose | 1.9.3 |
+| Room | 2.6.1（KSP 编译） |
+| DataStore Preferences | 1.1.1 |
+| OkHttp | 4.12.0（+ logging-interceptor） |
+| kotlinx-serialization-json | 1.7.3 |
+| kotlinx-coroutines | 1.9.0 |
+| androidx.webkit | 1.12.1 |
+| Coil Compose | 2.7.0 |
+| SwipeRefreshLayout | 1.1.0 |
+| JUnit | 4.13.2 |
+
+### 3.2 `app/build.gradle.kts`
+
+- `compileSdk 35` / `minSdk 26` / `targetSdk 35`
+- Java 17、`jvmTarget 17`
+- `buildFeatures.compose = true`
+- Release：`isMinifyEnabled = true`、`isShrinkResources = true`，规则 `app/proguard-rules.pro`
+  - 保留 kotlinx.serialization 序列化器（`cc.csci.browser.**$$serializer`）与枚举 `values()/valueOf()`（DataStore 反序列化依赖）
+- 签名从 Gradle 属性读取，缺省不签名：`CSCI_STORE_FILE` / `CSCI_STORE_PASSWORD` / `CSCI_KEY_ALIAS` / `CSCI_KEY_PASSWORD`
+
+### 3.3 工程结构
+
+- 单模块：`settings.gradle.kts` 仅 `include(":app")`
+- `gradle.properties`：`-Xmx3g`、并行构建、构建缓存、`android.useAndroidX=true`、`android.nonTransitiveRClass=true`
+- 无 `androidTest`，全部为 JVM 单元测试（36 个测试文件，覆盖 adblock、同步、搜索、Web 运行时、阅读模式等）
+
+### 3.4 Manifest 要点
+
+- 权限：`INTERNET`、`ACCESS_NETWORK_STATE`、`ACCESS_FINE_LOCATION`、`ACCESS_COARSE_LOCATION`
+- `allowBackup=false`、`usesCleartextTraffic=true`、`supportsRtl=true`
+- `MainActivity`：`singleTask`、`supportsPictureInPicture=true`、`adjustResize`、声明大量 `configChanges`
+- Intent：
+  - MAIN / LAUNCHER
+  - VIEW + BROWSABLE（`http` / `https`）—— 接收外部链接
+  - SEND `text/plain` —— 从其他应用接收文本中的 URL
+
+---
+
+## 4. 代码架构
+
+```
+cc.csci.browser
+├── app/            入口：MainActivity、BrowserAppRuntime（组合根）、浏览器壳
+├── common/         常量、领域模型、URL/JSON/时间工具、浏览活跃信号
+├── core/           纯逻辑核心
+│   ├── browser/    BrowserController（中枢，约 3000 行）、UI 状态、广告拦截拦截器
+│   ├── web/        WebView 工厂/Client/ChromeClient、LRU 注册表、策略、指纹、翻译、站点权限
+│   ├── tabs/       TabManager、TabSessionStore
+│   ├── adblock/    ABP 规则解析与匹配引擎、元素隐藏规则
+│   ├── ai/         AI 会话、提示词
+│   ├── reader/     正文提取脚本、JSON 解析、文章模型
+│   ├── bookmarks/  Netscape 书签编解码、FTS 查询构造
+│   ├── search/     搜索引擎、地址栏输入路由、建议去重
+│   └── sync/       SyncCoordinator（UI 同步门面）
+├── data/
+│   ├── room/       CsciDatabase（v6，19 实体，8 个 DAO）
+│   ├── repository/ 13 个仓库：设置、书签、历史、空间、脚本、站点设置……
+│   ├── adblock/    规则源、下载、缓存、统计、更新策略
+│   ├── preferences/ 同步配置 DataStore 适配
+│   └── sync/       HistorySyncEngine（outbox / 墓碑 / 保留期）
+├── services/
+│   ├── ai/         OpenAI 兼容客户端（SSE 流式）、厂商预设
+│   ├── sync/       书签同步流水线、WebDAV / Personal Server 存储、历史同步
+│   ├── capture/    截图、.mht 离线页
+│   ├── download/   DownloadManager 封装
+│   ├── backup/     SAF 本地备份（未接线）
+│   └── diagnostics/ 崩溃日志（最多 10 份，本地）
+└── ui/             Compose 界面：shell / home / tabs / spaces / bookmarks / history /
+                    downloads / readinglist / userscripts / settings / sync / ai /
+                    permissions / adblock / reader / theme / components
+```
+
+**分层约定**：策略、传输、持久化、编排分属 `core` / `services` / `data`，`ui` 仅做状态展示与事件转发；`BrowserAppRuntime` 是唯一依赖注入点（手工构造，无 DI 框架）。
+
+### 4.1 启动链路
+
+1. `CsciApp.onCreate` → 安装崩溃处理器 → 创建 `BrowserAppRuntime`。
+2. `BrowserAppRuntime` 构建 Room + 全部 Repository + 同步服务 + `BrowserController`，在 `appScope`（`SupervisorJob + Dispatchers.Default`）中异步 `start()`。
+3. `MainActivity.setContent { CsciBrowserRoot(controller, syncCoordinator) }`。
+4. 页面通过 `AppNavHost` 的 Compose Navigation 跳转；`browser` 为起始路由，Home 不是独立路由而是 browser 页的一种状态。
+
+---
+
+## 5. 核心运行时
+
+### 5.1 BrowserController（`core/browser/BrowserController.kt`）
+
+单一中枢，实现 `WebEventListener`，持有：
+- 标签集合与活动空间；地址栏输入、建议、历史分页、阅读列表、快捷方式、脚本、AI 会话、速读、标签分组、书签分组等 UI 状态
+- 设置应用：强制深色、Cookie、自动播放、缩放、HTTPS-only、低内存、退出清缓存
+- 权限、文件选择、页面错误、JS 弹窗、下载、全屏/PiP、阅读模式、页内查找、源码查看、截图/离线保存/打印、书签导入导出、脚本注入、广告元素隐藏注入、HTTPS 升级、剪贴板 URL 提示、代理（显式不支持）
+
+### 5.2 WebView 运行时（`core/web/`）
+
+- **BrowserWebFactory**：统一创建与配置 WebView（JS、DOM Storage、禁用文件访问、混合内容兼容模式、多窗口、媒体手势、文本缩放、地理位置、空间独立 Profile + UA/指纹脚本、强制深色、三方 Cookie 策略、下载监听、长按识别、桌面 UA）。Profile 创建失败时加载本地“隔离身份不可用”页并阻断导航。
+- **WebRuntimeRegistry**：存活 WebView 的加锁 LRU 注册表，支持获取/销毁/持久化/恢复、超限驱逐、批量应用缩放/深色/Cookie。
+- **WebRuntimePolicy**：按物理内存决定最大存活数 —— 低内存机 2；≤3 GB 3；≤6 GB 4；否则 5。低内存模式强制 1。
+- **WebViewHostLayout**：FrameLayout 常驻所有 WebView，切换标签只切可见性，避免重建。
+- **WebViewStateStore**：`cacheDir/web-tab-state/<tabId>.bundle` 持久化 `saveState`。
+- **BrowserWebViewClient**：请求拦截、外部 scheme 处理（`intent:` / `mailto:` / `tel:` 等）、生命周期、渲染进程崩溃。
+- **BrowserWebChromeClient**：进度/标题/图标、新建/关闭窗口、全屏 custom view、JS 弹窗、地理位置、权限请求、文件选择。
+- **AiSelectionWebView**：选中文本浮动菜单注入“翻译 / 搜索 / 分享 / 问 AI”。
+
+### 5.3 标签与恢复
+
+- `TabManager`：内存态标签、活动标签、新建/关闭/全部关闭、切换、分组、拖拽排序、加载/提交/标题/错误/主页态、窗口恢复、最近关闭。
+- 持久化到 Room `tab_sessions`；私有标签永不持久化。
+- 启动恢复逐窗口、逐空间还原，并恢复 WebView state bundle；完成后 `reportFullyDrawn()`。
+
+### 5.4 浏览空间（Spaces）
+
+**定位**：进程内多身份浏览容器 —— 一组标签页共享独立的 WebView Profile 和一套“模拟设备身份”，用于在同一台手机上隔离不同身份/用途的浏览环境。
+
+- 存储：`SpaceRepository`（DataStore `csci_spaces`），模型 `SpaceData(id, name, seedHex, profileName, createdAt)`；默认空间使用固定 ID，不作为普通空间展示。
+- 上限 8 个（`MAX_SPACES`）；默认空间不可删除；删除当前空间自动回落到默认空间；重命名不允许空名。
+- 创建时用 `SecureRandom` 生成 16 字节 `seedHex`，派生 `profileName = space-<id>`；新建空间时可用 `pickSeedExcluding` 挑选一个未被其他空间占用的设备画像种子，保证两个空间不会暴露同一模拟机型。
+- 独立 Profile 依赖 `WebViewFeature.MULTI_PROFILE`：不支持时空间页显示“不支持”、隐藏创建入口；单个空间 Profile 创建失败时加载本地“隔离身份不可用”页并阻断导航。
+- 空间切换 = 切换该空间的活动窗口；标签页按空间分别持久化与恢复（Room `tab_sessions`，私有标签不持久化）。
+- 数据边界：**书签全局共享**；**历史记录与搜索建议按空间隔离**；**用户脚本按空间绑定**；同步只覆盖书签与历史，不包含空间身份。
+- 明确边界：不代理网络、不隐藏出口 IP（空间页有专门说明文案）。
+
+**可扩展的隔离维度（规划，未实现）**
+
+现有隔离为 Profile + 设备身份 + 历史/搜索建议/用户脚本。以下维度可按空间扩展：
+
+| 维度 | 现状 | 建议 |
+| --- | --- | --- |
+| 站点权限 | 全局按 host | 位置/通知/相机/麦克风/剪贴板决策按空间记录，默认拒绝 |
+| 下载 | 全局记录与目录 | 每空间独立下载目录与记录，避免跨身份暴露下载内容 |
+| 搜索引擎 | 全局 | 每空间可设独立默认搜索引擎 |
+| 广告过滤规则 | 全局 | 每空间可叠加自定义规则，与全局规则并存 |
+| 密码与自动填充 | 未实现 | 保险箱条目按空间分组，配合生物识别解锁 |
+| Cookie / 站点存储 | 随 Profile 隔离 | 文档化 localStorage / IndexedDB / Service Worker 同属 Profile 隔离范围 |
+| 书签 | 全局共享 | 保持现状（同步模型依赖全局书签），仅提供按空间查看的过滤视图，不做物理隔离 |
+
+**模拟设备身份（`core/web/SpaceFingerprint.kt`）**
+
+- 8 个内置画像：US Pixel 6、US Galaxy S22、UK Pixel 7、DE Galaxy A54、FR Xiaomi 13、JP Pixel 8a、IN Redmi Note 12、BR Galaxy A14；每个画像包含语言/语言列表、平台、机型、Android 版本、WebGL vendor/renderer。
+- 种子 → 画像：FNV-1a 哈希（`seedHash(seed, "device")`）确定性选取；`hardwareConcurrency`（4/6/8）与 `deviceMemory`（3/4/6/8 GB）同样由种子派生。
+- UA：仅替换系统 UA 中的 `(Linux; Android x; 机型)` 段，保留真实 Chrome 版本（`spaceUserAgent`）。
+- 注入脚本（`window.__CSCI_FP__` 防重复）覆盖：
+  - Canvas：`getImageData` / `toDataURL` 加确定性噪声（>65536 像素跳过）
+  - WebGL：`getParameter(37445/37446)` 返回画像 vendor/renderer
+  - Audio：`AnalyserNode.getFloatFrequencyData`、`AudioBuffer.getChannelData` 微扰
+  - 语言：`navigator.language(s)/platform`
+  - 硬件：`hardwareConcurrency`、`deviceMemory`、`maxTouchPoints = 5`
+  - `navigator.userAgentData`：brands + `getHighEntropyValues` 返回 model / platformVersion / uaFullVersion
+- UI：空间列表显示当前空间标记与身份摘要（机型）；创建/重命名/删除；未达上限才显示新增入口。
+
+---
+
+## 6. 功能清单
+
+状态：✅ 已实现闭环 ｜ ⚠ 部分实现/带条件 ｜ ❌ 缺失
+
+### 6.1 浏览与标签
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 多标签 / 标签概览 / 搜索标签 | ✅ | 自适应网格、拖拽排序、固定标签 |
+| 最近关闭 | ✅ | Room 持久化，上限 10 |
+| 会话恢复 | ✅ | 含 WebView 状态 |
+| AI 标签分组 | ✅ | 需 AI 已配置且 ≥3 标签 |
+| 下拉刷新 | ✅ | SwipeRefreshLayout |
+| 边缘滑动前进/后退 | ✅ | 可开关，20dp 热区 |
+| 页内查找 | ✅ | 防抖、上下跳转、计数 |
+| 长按链接/图片菜单 | ✅ | 新标签/无痕、复制、下载、看图 |
+| 剪贴板 URL 提示 | ✅ | 前台恢复时检测 http(s) |
+| 查看网页源码 | ✅ | `outerHTML`，上限 400k |
+| 桌面模式 | ✅ | 按标签/按站点 |
+| 主页快捷方式 + 桌面快捷方式 | ✅ | 长按主页快捷方式删除；可固定到桌面 |
+| 分享外链 / 接收 VIEW、SEND | ✅ | 见 Manifest |
+| 画中画 | ✅ | 仅全屏视频时离开应用触发 |
+| 视频倍速 | ✅ | 0.5x–3.0x，JS 注入 `<video>` |
+| PWA 安装 | ❌ | 仅 Android 快捷方式 |
+| 视频嗅探/接管下载 | ❌ | 无 |
+
+### 6.2 数据类
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 书签树 / 普通+私有作用域 | ✅ | 规范化根节点 |
+| 书签导入/导出 | ✅ | Netscape HTML，导入到“导入的书签”文件夹，按 URL 去重 |
+| 书签全文归档 + FTS4 搜索 | ✅ | 页面 innerText ≤4 万字符；FTS4 ICU；仅本地不同步 |
+| AI 整理书签 | ✅ | 生成分组预览→确认应用 |
+| 历史记录 | ✅ | 按空间隔离，LIKE 搜索 |
+| 下载 | ✅ | 系统 DownloadManager，公共下载目录 |
+| 阅读列表 + `.mht` 离线快照 | ✅ | 虚拟域名 `aria-reading.local` 提供快照 |
+| 离线保存网页 / 网页截图 / 打印 | ✅ | `.mht` / 图片 / PrintManager |
+
+### 6.3 隐私与站点控制
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 无痕标签 | ✅ | 独立临时 Profile；关闭最后一个无痕页时删除 Profile |
+| 退出无痕清 Cookie | ✅ | 可开关；会清除普通标签 Cookie（UI 已提示） |
+| 三方 Cookie 拦截 | ✅ | 全局 + 按站点覆盖 |
+| 站点设置 | ✅ | 桌面态、JS、图片、自动播放、三方 Cookie、清站点数据、重置 |
+| 站点权限 | ✅ | 地理位置 / 摄像头 / 麦克风（通知仅建模未接线） |
+| HTTPS-only | ✅ | 失败可“继续使用 HTTP” |
+| 清除浏览数据 | ✅ | 历史、缓存、Cookie、站点权限、书签归档 |
+| 退出清缓存 | ✅ | WebView 缓存 + WebStorage |
+| 强制深色网页 | ✅ | Android 13+ 算法深色 |
+| 全局 UA / 安全 DNS / 代理 / 密码保险箱 | ❌ | 均未实现 |
+
+### 6.4 内容工具
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 阅读模式 | ✅ | 启发式提取，三种主题，字号 12–28 |
+| 网页翻译 | ⚠ | 整页/选中翻译固定走 Google 翻译外链；另有“AI 翻译”走当前激活的 AI Provider，可随 AI 配置切换 DeepSeek/Kimi/GLM/Qwen/OpenAI/OpenRouter/Ollama 等服务商 |
+| 用户脚本 | ✅ | 按空间、document-start/end、Chrome 风格匹配模式 |
+| 广告与内容过滤 | ✅ | 见 §9 |
+| 小说模式 / 书架 | ❌ | 仅服务端能力声明 |
+
+### 6.5 AI
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| 多 Provider 配置 + 连通性测试 | ✅ | OpenAI 兼容，Key 仅本地 |
+| 流式对话 | ✅ | SSE，可停止 |
+| 选中文本动作（问/解释/总结/翻译/改写/搜索/分享） | ✅ | |
+| 网页总结 / 速读 | ✅ | 结构化 JSON：摘要、要点、追问 |
+| AI 分组标签 / 书签 | ✅ | |
+| 自定义技能（Prompt 模板） | ✅ | 内置总结/翻译/润色 |
+
+### 6.6 同步
+
+| 功能 | 状态 | 说明 |
+| --- | --- | --- |
+| WebDAV 书签同步 | ✅ | 单快照文件 + 条件写安全机制 |
+| Personal Server 书签 + 历史 | ✅ | 配对后 Bearer 凭证 |
+| Csci Cloud / 华为云空间 | ❌ | Android 端拒绝，提示需 Official 构建凭证 |
+| 个性化 / 额外备份 / 小说书架同步 | ⚠ | 仅配置或服务端能力检查 |
+| 本地文件备份服务 | ⚠ | SAF 读写已实现但未接线 |
+
+### 6.7 其他
+
+- 崩溃日志：捕获未处理异常，本地最多 10 份，设置页手动导出。
+- 无 WorkManager / JobScheduler / 前台服务；同步使用协程 + 2.5s 防抖 + 前台触发。
+- 无通知、无媒体后台服务。
+
+### 6.8 项目特色功能总览
+
+以下为与常规 WebView 浏览器壳相比、本项目的差异化能力（详细说明见对应章节）：
+
+| 特色能力 | 说明 | 关键实现 |
+| --- | --- | --- |
+| 浏览空间 + 设备身份伪装 | 独立 Profile + 8 种模拟机型画像，Canvas/WebGL/Audio/语言/UAData 指纹脚本 | `SpaceFingerprint.kt`、`SpaceRepository.kt`、`BrowserController`（§5.4） |
+| 书签全文归档与搜索 | 收藏时抓取正文（≤4 万字符）入 FTS4(ICU)，地址栏可直接搜书签内容 | `BookmarkArchiveFtsEntity`、`BookmarkArchiveSearch.kt`、`BookmarkRepository.archiveBookmarkContent` |
+| AI 深度整合 | 流式对话、选中文本动作、网页总结/速读、AI 标签分组、AI 书签整理、自定义技能 | `AiChatClient.kt`、`AiPrompts.kt`、`BrowserController.organize*` |
+| 阅读列表离线快照 | `.mht` 存档 + 虚拟域名 `csci-reading.local` 访问，断网可读 | `ReadingListRepository.kt`、`PageCapture.kt` |
+| 按空间的用户脚本 | 每空间独立脚本集，支持 document-start/end 与 Chrome 风格 URL 匹配 | `UserscriptRepository.kt`、`UserScriptMatcher.kt` |
+| ABP 子集过滤引擎 | 网络规则 + 弹窗投影 + 元素隐藏，多订阅源、`! Expires:` 更新策略、8 天统计 | `core/adblock/*`、`data/adblock/*` |
+| 防冲突同步 | 快照 + 父子提交校验 + 写后回读 + 墓碑生命周期；WebDAV 需 ETag 或 LOCK/CAS | `BookmarkSyncService.kt`、`CsciWebdavRemoteStore.kt` |
+| 低内存标签管理 | 按物理内存动态限制存活 WebView（2–5），低内存模式降至 1，切换只切可见性 | `WebRuntimePolicy.kt`、`WebRuntimeRegistry.kt` |
+| 阅读模式 | JS 启发式正文提取，三主题、字号 12–28 | `ReaderExtractionScript.kt`、`ReaderOverlay.kt` |
+| 细节体验 | 边缘滑动导航、剪贴板 URL 提示、长按看图、视频倍速、固定到桌面、网页源码、离线保存/截图/打印 | `BrowserShellScreen.kt`、`BottomToolBar.kt`、`MediaPlayback.kt` |
+
+### 6.9 视频与媒体能力
+
+**视频检测**
+- 页面加载完成后（`onPageFinished`）对活动标签注入 `document.querySelectorAll('video').length`；结果 >0 时置 `ui.hasVideo=true`，菜单才出现“视频倍速”入口。
+- 切换标签或重新加载会重置 `hasVideo=false` 并重新检测；检测仅在活动标签上执行。
+
+**倍速播放（`core/web/MediaPlayback.kt`）**
+- 支持速率：`0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 2.0 / 2.5 / 3.0`。
+- 选择后对当前页面所有 `<video>` 元素设置 `playbackRate`；当前速率非 1.0x 时菜单按钮显示徽标（如 `1.5x`）。
+- 速率是页面级运行时状态，不跨页面/跨标签保留，也不写入设置；重新加载回到 1.0x。
+
+**全屏播放**
+- `WebChromeClient.onShowCustomView` → 回调 `BrowserController.onShowCustomView`：把视频 View 以 MATCH_PARENT 加入 Activity `decorView` 最上层，`WindowInsetsControllerCompat` 隐藏系统栏，置 `ui.fullscreen=true`。
+- 退出路径：`onHideCustomView`（网页主动退出）、系统返回键（返回键处理优先判断 `fullscreen`）、或新的 custom view 到来时先静默退出旧的全屏。
+- 退出时移除 View、回调 `onCustomViewHidden()`、恢复系统栏与屏幕方向。
+
+**全屏方向**
+- 设置项 `FullscreenOrientation`：`SYSTEM`（不锁定）/ `LANDSCAPE` / `PORTRAIT`。
+- 全屏期间锁定 `SCREEN_ORIENTATION_SENSOR_LANDSCAPE` 或 `_PORTRAIT`，退出后恢复 `UNSPECIFIED`。
+
+**画中画（PiP）**
+- Manifest 声明 `supportsPictureInPicture=true`；仅在 `ui.fullscreen == true` 且 Activity 可用时，用户按 Home/切换应用（`onUserLeaveHint`）自动进入 PiP。
+- 退出 PiP 触发 `runtime.onAppBackground()`；处于 PiP 时 `onPause` 不触发应用后台化，避免打断播放。
+- 普通（非全屏）标签页不会自动进入 PiP，且无非全屏手动 PiP 入口。
+
+**自动播放与媒体策略**
+- `mediaPlaybackRequiresUserGesture = !autoplayAllowedFor(tab)`：全局默认禁止自动播放（设置可开），并按站点设置覆盖。
+- 混合内容使用 `MIXED_CONTENT_COMPATIBILITY_MODE`，媒体资源可正常加载。
+- 现有能力边界：无 MediaSession / 前台服务 / 媒体通知，切后台音频由 WebView 行为决定；无视频嗅探、接管播放器或视频下载功能（仅通用链接长按下载）。
+
+### 6.10 页面工具与系统集成
+
+| 工具 | 行为与实现 |
+| --- | --- |
+| 查看网页源码 | 注入 JS 取 `document.documentElement.outerHTML`，截断 400k 字符，在浮层内展示（`showPageSource`） |
+| 离线保存网页 | `WebView.saveWebArchive` 生成 `.mht`，经 MediaStore 写入公共下载目录（`PageCapture.savePageArchive`） |
+| 网页截图 | `capturePicture` 整页截图；像素超过 12,000,000 时回退为视口截图；文件名清洗并截断至 60 字符，写入下载目录（`PageCapture.saveScreenshot`） |
+| 打印 | 交给系统 `PrintManager` 走 WebView 打印适配器 |
+| 分享页面 | `ACTION_SEND` + `text/plain`，携带 URL 与标题，使用系统选择器 |
+| 添加到桌面 | `ShortcutManagerCompat`：优先发起固定请求，不支持时退化为动态快捷方式；图标取站点 favicon，缺失用启动图标 |
+| 长按链接/图片 | BottomSheet：新标签/无痕打开、复制链接、下载链接；图片可查看/保存/复制地址 |
+| 剪贴板识别 | 应用回到前台时读取剪贴板，命中 http(s) 链接则显示顶部提示条，可一键打开 |
+| 网页翻译 | 整页：`translate.google.com/translate?sl=auto&tl=<lang>&u=<url>`；选中文本：翻译页文本模式，文本上限 1500 字符；目标语言取系统语言（中文固定 `zh-CN`）。两条路径固定使用 Google 翻译（多服务商改造方案见 §17，规划中） |
+| AI 翻译（多服务商） | 选中文字 →「AI 翻译」，使用 AI 设置中当前激活的 Provider（OpenAI 兼容协议），可在 DeepSeek / Kimi / 智谱 GLM / 通义千问 / OpenAI / OpenRouter / Ollama 之间切换；内置“翻译”技能 Prompt；请求直连对应服务商，Key 仅本地 |
+| 页内查找 | 防抖查询、上一个/下一个、`当前/总数` 计数 |
+| 外部应用跳转 | `intent:` 解析并清空 component 后启动，失败回退 `browser_fallback_url`；`tel:` / `mailto:` / `market:` 等走 `ACTION_VIEW`，无处理器时静默 |
+| 下载 | WebView `DownloadListener` → 系统 `DownloadManager`，公共下载目录；下载页 1 秒轮询进度 |
+
+---
+
+## 7. 数据存储
+
+### 7.1 Room（`data/room/CsciDatabase.kt`）
+
+- 数据库名：`csci_browser.db`，版本 **6**，`exportSchema=false`
+- 19 个实体：
+  - `tab_sessions`、`recently_closed_tabs`
+  - `bookmarks`（树、scope、墓碑 `deleted_at`、同步字段）
+  - `history_urls`、`history_visits`、`search_query_history`
+  - `shortcuts`、`shortcut_scenarios`、`site_icons`
+  - 历史同步 7 张表：`history_sync_outbox_v1`、`_state_v1`、`_delete_ranges_v1`、`_frontiers_v1`、`_canonical_visits_v1`、`_tombstones_v1`、`_retention_v1`
+  - `reading_list`、`bookmark_archives`、`bookmark_archive_fts`（FTS4 + ICU）
+- 迁移：1→2（书签索引 + 历史同步表）、2→3（同步索引）、3→4（阅读列表）、4→5（书签归档 + FTS）、5→6（`tab_sessions.group_name`）
+
+### 7.2 DataStore 文件
+
+| 文件 | 内容 |
+| --- | --- |
+| `csci_settings` | 主题、搜索引擎、设备 ID、强制深色、无痕退出清 Cookie、三方 Cookie、自动播放、全屏方向、缩放、HTTPS-only、边缘手势、低内存、退出清缓存、自定义主页、地址栏位置 |
+| `csci_ai_settings` | AI 开关、Providers、活动 Provider、技能 |
+| `csci_site_settings` | host → 站点设置 |
+| `csci_spaces` | 空间列表 + 活动空间 |
+| `csci_userscripts` | 脚本列表 |
+| `csci_custom_engines` | 自定义搜索引擎 |
+| `csci_site_permissions` | host → 权限决策 |
+| `csci_adblock` | 过滤设置 |
+| `csci_sync_config_g2` | 同步设置 + 每 Provider 基线 |
+| `csci_bookmark_tombstone_lifecycle_v1` | 书签墓碑确认历史 |
+
+### 7.3 文件目录
+
+- `cacheDir/web-tab-state/`：标签 WebView 状态
+- `filesDir/adblock_rules/`、`filesDir/adblock_cache/`
+- `filesDir/reading_list/*.mht`
+- `filesDir/crash/*.txt`
+
+---
+
+## 8. 设置项完整清单（含默认值）
+
+### 8.1 常规
+
+| 设置 | 默认值 | 可选值 / 范围 |
+| --- | --- | --- |
+| 搜索引擎 | Bing | 内置 11 款 + 自定义（HTTPS 且含 `{searchTerms}`） |
+| 自定义主页 | 空（内置主页） | URL，自动补 `https://` |
+| 外观 | 跟随系统 | 跟随系统 / 浅色 / 深色 |
+| 地址栏置底 | 开 | 开 / 关 |
+| 强制深色网页 | 关 | |
+| 允许自动播放 | 关 | |
+| 全屏视频方向 | 跟随系统 | 系统 / 横屏 / 竖屏 |
+| 页面缩放 | 100% | 50%–200%，步长 5 |
+| 边缘滑动返回/前进 | 关 | |
+| 低内存模式 | 关 | 开启后存活 WebView 上限 = 1，且默认不加载图片 |
+| 用户脚本 | — | 跳转脚本管理 |
+| AI 助手 | — | 跳转 AI 设置 |
+
+### 8.2 隐私
+
+| 设置 | 默认值 |
+| --- | --- |
+| 网页内容过滤 | 跳转过滤设置 |
+| 拦截三方 Cookie | 关 |
+| 站点权限 | 跳转 |
+| 关闭无痕标签时清除 Cookie | 关 |
+| 清除浏览数据 | 历史✅ / 缓存✅ / Cookie☐ / 站点权限☐ / 书签归档☐ |
+| HTTPS-only | 关 |
+| 退出时清除缓存 | 关 |
+
+### 8.3 站点设置默认（按 host）
+
+`桌面模式=false`、`JavaScript=true`、`图片=true`、`自动播放=全局默认`、`三方 Cookie=!全局拦截`。
+
+### 8.4 同步
+
+- Provider：无 / WebDAV / Personal Server
+- 书签同步开关（显示“有待同步更改”）
+- 立即同步
+- 历史同步：**仅 Personal Server 可用**
+- WebDAV：地址、用户名、密码、测试连接
+- Personal Server：服务器地址 + 配对码，设备名取 `Build.MODEL`
+
+### 8.5 AI
+
+- 总开关默认 **关**；说明：请求直连厂商，Key 仅存本机
+- Provider 预设：
+
+| 预设 | Base URL | 默认模型 |
+| --- | --- | --- |
+| DeepSeek | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| Kimi | `https://api.moonshot.cn/v1` | `moonshot-v1-8k` |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | `glm-4-flash` |
+| 通义千问 | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| OpenAI | `https://api.openai.com/v1` | `gpt-4o-mini` |
+| OpenRouter | `https://openrouter.ai/api/v1` | `openrouter/auto` |
+| Ollama（本地） | `http://127.0.0.1:11434/v1` | `qwen2.5:7b` |
+
+- 上下文限制：页面 12,000 字符、选中 4,000 字符、历史 12 条消息、单条消息 6,000 字符。
+- 内置技能：总结 / 翻译 / 润色改写。
+
+---
+
+## 9. 广告与内容过滤
+
+- 规则解析支持 ABP 语法子集：`@@` 例外、`||`/`^` 锚点、资源类型、第一/第三方、域包含/排除、`important`、`badfilter`；不支持选项直接丢弃。
+- 元素隐藏：`##` / `#@#`、域包含/排除、上限 60,000 条、选择器 ≤512 字符。
+- 拦截：请求返回空 `text/plain`；弹窗规则命中时关闭标签并提示。
+- 内置第三方规则源（需用户显式同意后下载）：
+  - EasyList、EasyList China、CJX Annoyance、EasyList Cookie、EasyPrivacy、Anti-Adblock Filters
+- 自定义订阅：最多 12 个，仅 HTTPS；GitHub `blob` 链接自动转换为 raw；单文件 ≤15 MB。
+- 更新策略：解析 `! Expires:`（1 小时–14 天，默认 24 小时），前台触发自动更新；引擎缓存以 SHA-256 指纹键控。
+- 统计：累计 + 最近 8 天日统计；站点例外支持子域。
+
+---
+
+## 10. 搜索与地址栏
+
+- 内置引擎：Bing（默认）、Google、DuckDuckGo、百度、360、搜狗、神马、Brave、Startpage、Ecosia、Yandex。
+- 输入路由：显式 scheme 直接加载；URL 形态规范化后加载（localhost/IP 用 http）；其余走搜索。
+- 建议来源：搜索引擎、搜索历史、历史 URL、书签、书签全文归档；首行为 “Ask AI”（AI 开启时）。
+- 语音搜索：系统 `ACTION_RECOGNIZE_SPEECH`。
+
+---
+
+## 11. 同步子系统
+
+### 11.1 WebDAV 书签
+
+- 远程根：`csci/g3/bookmarks`，快照文件 `snapshot.json`（version 2，含 `history`/`commitId`/`parentCommitId`/`deviceId`）。
+- 操作：GET/PUT/MKCOL/MOVE/LOCK/UNLOCK/OPTIONS/DELETE。
+- 安全：探测 `If-None-Match` / `If-Match` / `MOVE Overwrite:F` / 独占 LOCK；必须 ETag 或已验证锁/CAS；父提交精确校验；写后回读确认；15s 超时、3 次读取重试。
+
+### 11.2 Personal Server
+
+- 发现：`GET {baseUrl}/.well-known/csci`，要求 `product=csci-personal-server`、协议 v1 及能力声明（书签 v4、历史 v1、个性化 v2、小说书架 v2、页面推送 v1、跨端标签 v1）。
+- 配对：`POST /v1/pairing/exchange`（`{code, deviceId, deviceName, deviceKind:"phone"}`）→ `token` / `credentialId` / `instanceId`。
+- 书签：`/v1/sync/bookmarks` + `/read` `/head` `/write`。
+- 历史：`/v1/sync/history` + `/exchange` `/bootstrap`。
+- 鉴权：`Authorization: Bearer <token>`，仅存凭证哈希于服务端。
+
+### 11.3 历史同步模型
+
+- 交换批 200、引导页 500、同步访问上限 10,000 条。
+- mutation id `h1m_...`；visit id `h1:<clientId>:<nativeVisitId>`。
+- Outbox 按 `created_at` 顺序消费，确认后删除；删除区间、前沿、墓碑、保留期均落表。
+- 仅 `self_hosted`（Personal Server）可用。
+
+### 11.4 书签同步流水线（`BookmarkSyncService`）
+
+鉴权 → 读远端 → 本地快照 → 合并 → 远端提交 → 回读确认 → 本地应用 → 基线与墓碑记账。
+
+---
+
+## 12. UI / 设计系统
+
+### 12.0 设计语言总纲（规划）
+
+> 本节定义贯穿全 App 的设计语言，是 12.1–12.5 具体规格的上位原则。底座为 Material 3，默认强调色为青碧（Jade），整体取向"克制、内容优先、状态可预期"。新增界面先遵循本节，再落到 12.1–12.5 的具体值。
+
+**设计原则**
+
+| 原则 | 含义 |
+| --- | --- |
+| 内容优先 | 网页内容是主角，浏览器外壳（地址栏/工具栏/菜单）尽量退让；地址栏默认置底，减少顶部遮挡 |
+| 一指可达 | 高频操作集中在底部拇指区；危险操作（清除数据、广告过滤主开关）需二次确认 |
+| 状态可见 | 加载、离线、证书异常、权限拒绝等状态在页面内明确表达，不静默失败 |
+| 语义一致 | 同一含义全 App 同色同形：错误色=危险/破坏，青碧=主操作，surface 分层=层级 |
+| 克制动效 | 动效仅用于表达状态变化与空间关系，且尊重系统"减少动画"设置 |
+
+**视觉语言**
+
+| 维度 | 规范 |
+| --- | --- |
+| 色彩角色 | primary 青碧 `#0F766E`（深色 `#5EEAD4`）；error 用于危险确认；surface 用 container/containerHigh/Low 分层表达高度；正文 onSurface 保证对比度。具体色值与可切换方案见 12.1 |
+| 字体层级 | Material 3 Typography 五档角色：display / headline / title / body / label，无自定义字体；正文长文优先 body 档，标题用 title 档 |
+| 空间网格 | 以 4dp 为基线单位，常用间距 8/16/24dp；触控目标 ≥ 48dp |
+| 形状阶梯 | 圆角按层级递进：磁贴/卡片 14dp、地址栏 24dp、主页搜索框 28dp、圆形按钮 48dp（见 12.2） |
+| 高度表达 | 用 tonal elevation（surfaceContainer 系列）而非投影；工具栏 2dp tonal elevation，弹层用 containerHigh/Low |
+| 图标 | 统一 Material Symbols 风格，线性、24dp 基准尺寸；语义图标全 App 保持一致 |
+
+**交互语言**
+
+| 维度 | 规范 |
+| --- | --- |
+| 手势 | 边缘返回、下拉刷新、标签横滑关闭、长按菜单、双指缩放；边缘返回与 WebView 历史栈协同（见 18.4） |
+| 反馈 | 关键操作可配触觉反馈（可关）；破坏性操作用 Snackbar 提供撤销；加载态用进度指示，不用空白占位 |
+| 状态表达 | 权限三态（询问/允许/拒绝）、开关态、禁用态、选中态各有明确视觉，不依赖单一颜色区分 |
+| 浮层层级 | JS 弹窗、长按菜单、权限、阅读模式、AI 聊天统一为 BottomSheet / 浮层，层级与关闭方式一致 |
+
+**动效语言**
+
+| 维度 | 规范 |
+| --- | --- |
+| 时长分档 | 短档（约 100–150ms）用于按压/勾选/开关；中档（约 250–300ms）用于弹层与页面切换；避免长档阻塞操作 |
+| 缓动曲线 | 进入用减速、退出用加速、状态切换用标准曲线；与 Material 3 motion 对齐 |
+| 空间连续 | 页面/弹层转场保持元素位置连续，避免突现突隐；共享元素过渡用于主页↔标签等高频路径 |
+| 可访问性 | 系统开启"减少动画"时降级为淡入淡出或直接切换 |
+
+**组件语言**
+
+| 层级 | 内容 |
+| --- | --- |
+| 原子层 | Color / Typography / Shape（12.1、12.2），全 App 唯一来源，禁止硬编码散落色值 |
+| 通用层 | `Common.kt` 的 `EmptyState`、`SectionHeader`、`SettingsItem`、各类 Dialog（12.3） |
+| 复合层 | 地址栏、底部工具栏、标签卡片、空间 Chip、权限弹窗等跨页面复用组件 |
+| 页面壳层 | `BrowserShellScreen.kt` 统一装配（12.4）；业务页面只填内容，不重复造外壳 |
+| 命名与状态 | 组件名按"用途+角色"命名；每个交互组件至少覆盖 default / pressed / disabled / focused / error 状态 |
+
+### 12.1 颜色（`ui/theme/Color.kt`）
+
+- 品牌主色（规划目标）：青碧 `#0F766E`（深色模式主色 `#5EEAD4`；容器 `#CCFBF1` / 深色容器 `#115E59`）
+- 当前实现仍为品牌蓝 `#2563EB`（深色 `#B3C4FF`；容器 `#DBE4FF` / 深色容器 `#003FA5`），落地青碧时同步替换 Logo、启动图标与主题色。
+- 浅色背景/表面：`#FBF8FF`，表面变体 `#E1E2EC`，正文 `#1A1B20`
+- 深色背景/表面：`#121318`，正文 `#E3E1E9`
+- **Android 12+ 启用动态取色**（`dynamicLight/DarkColorScheme`），会覆盖品牌色。
+
+**可切换主题色（规划，未实现）**
+
+| 项 | 方案 |
+| --- | --- |
+| 内置方案 | 青碧（默认）/ 靛紫 `#6D28D9` / 琥珀 `#B45309` / 森绿 `#166534` / 品红 `#BE185D` / 水墨 `#3F3F46`（墨灰，深色 `#D4D4D8`；容器 `#E4E4E7` / 深色容器 `#52525B`）/ 跟随系统 |
+| 设置入口 | 设置 → 常规 → 主题色；选择后即时生效并持久化（`SharedPreferences`） |
+| 落地方式 | 以所选色生成 `ColorScheme` 的 primary / primaryContainer 注入 `MaterialTheme`，全局组件自动跟随 |
+| 与动态取色关系 | 明确优先级：用户显式选择主题色时覆盖动态取色；选"跟随系统"时才用 `dynamicLight/DarkColorScheme` |
+| 需同步的资源 | Logo 底色、启动图标前景色点、启动窗口背景、AI 提示词无关色值 |
+
+
+### 12.2 字体与形状
+
+- 字体：Material 3 默认 Typography，无自定义字体。
+- 圆角：地址栏 24dp、主页搜索框 28dp、菜单磁贴 14dp、Tab 卡片 14dp，圆形按钮 48dp。
+- 工具栏：`surfaceContainer` + 2dp tonal elevation；底部弹层 `surfaceContainerHigh/Low`。
+
+### 12.3 通用组件（`ui/components/Common.kt`）
+
+`EmptyState`、`SectionHeader`、`SettingsItem`、`TextInputDialog`、`ConfirmDialog`（错误色确认）、`LabeledCheckbox`。
+
+### 12.4 主壳布局（`ui/shell/BrowserShellScreen.kt`）
+
+自上而下：
+1. 地址栏（置顶时）
+2. 页内查找条（激活时）
+3. 内容区：加载中 → 主页 → WebView（含下拉刷新、边缘手势、错误页）
+4. 剪贴板 URL 条
+5. 地址栏（置底时，默认）
+6. 底部工具栏：返回｜主页·刷新/停止·标签数｜前进｜菜单
+   - 返回长按 = 历史；标签长按 = 新建标签
+7. 悬浮层：JS 弹窗、长按菜单（BottomSheet）、权限弹窗、阅读模式、源码、AI 聊天、速读
+
+### 12.5 页面一览
+
+| 路由 | 界面要点 |
+| --- | --- |
+| browser | 上述主壳 |
+| tabs | 顶部标签数、空间 Chip、AI 整理、取消分组、搜索、网格/分组视图、最近关闭 |
+| spaces | 空间列表、当前标记、身份摘要、重命名/删除、8 个上限 |
+| bookmarks | 树形浏览、AI 整理预览、导入/导出、长按固定到桌面 |
+| history | 按 host 首字母头像、时间、单条删除、清空 |
+| downloads | 系统下载进度轮询（1s）、打开/删除 |
+| reading_list | 离线快照列表 |
+| userscripts | 按空间管理，启用开关，运行时机默认 document-end |
+| settings | 常规 / 隐私 / 关于 |
+| sync | Provider 配置与配对 |
+| ai_settings | Provider 与技能管理 |
+| permissions | 每站点三态权限（询问/允许/拒绝） |
+| adblock | 主开关（风险确认）、预设源、自定义订阅、自定义规则、自动更新、例外、统计 |
+| reader | 阅读浮层，A−/A+，三主题循环 |
+
+---
+
+## 13. 隐私、安全与权限行为
+
+- 无痕标签：独立 Profile，不持久化；关闭最后一个无痕页时删除 Profile；可选同时清空全部 Cookie。
+- 站点权限：地理位置/摄像头/麦克风三态决策，“记住选择”后持久化；通知权限未接线。
+- 外部跳转：`http/https/about/data/blob` 由 WebView 内部处理；`intent:` 解析为显式 Intent 并清空 component；其余 scheme 走 `ACTION_VIEW`，无处理器时静默失败。
+- 明文流量允许（`usesCleartextTraffic=true`），以支持局域网 Ollama 与 HTTP 自建服务器；HTTPS-only 为可选增强。
+- AI Key、同步凭证仅本地存储；AI 请求直连厂商，不经官方中转。
+- 崩溃日志不上传，仅本地导出。
+
+---
+
+## 14. 本地构建与运行
+
+```bash
+# 1. 修正 gradle-wrapper.properties 的 distributionUrl（仓库内为作者本机 D: 路径）
+#    distributionUrl=https\://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+
+# 2. 配置 local.properties 的 sdk.dir，或在 Android Studio 中打开 CsciBrowserAndroid/
+
+# 3. 调试构建
+gradlew.bat :app:assembleDebug
+
+# 4. 单元测试
+gradlew.bat :app:testDebugUnitTest
+
+# 5. Release（需签名属性，缺省则产物不签名）
+gradlew.bat :app:assembleRelease -PCSCI_STORE_FILE=... -PCSCI_STORE_PASSWORD=... -PCSCI_KEY_ALIAS=... -PCSCI_KEY_PASSWORD=...
+```
+
+**已知环境坑**
+
+1. Gradle 发行版指向 `D:/AndroidDev/downloads/...`，非作者机器必失败。
+2. 无签名配置时仍会执行 R8，本地 release 包不可直接安装。
+3. 动态取色在 Android 12+ 会覆盖品牌色，品牌一致性验收需在低版本或关闭动态色后核对；若主题色可切换落地，需逐套方案核对对比度与语义一致。
+
+---
+
+## 15. 已知缺口与建议
+
+优先级从高到低（按对外发布影响排序）：
+
+1. **品牌收口**：统一仓库名/工程名/包名/品牌名关系，补关于页许可与社区入口；UI 中硬编码的「思」与 AI 提示词应抽为资源。
+2. **国际化补全**：同步/备份/空间错误信息大量硬编码中文（`SyncCoordinator`、`services/sync/*`、`LocalBackupFileService`、`HistorySyncEngine`），英文环境下仍显示中文。
+3. **Gradle Wrapper 路径**：必须改为官方 URL 才能在 CI/他机构建。
+4. **通知站点权限**：模型与存储已就绪，WebView 请求链路缺失。
+5. **Personalization / 小说书架 / 额外备份同步**：仅协议占位，需产品决策后实现。
+6. **本地备份服务**：`LocalBackupFileService` 已完成但未接入 UI。
+7. **翻译服务可配置化**：整页/选中翻译固定 Google 外链（“AI 翻译”已可随 AI Provider 切换服务商），但尚无独立的翻译服务商设置；与仓库 README 宣称的“可配置翻译服务”仍有差距。
+8. **自动化测试**：仅有 JVM 单测，缺少仪器化与 Compose UI 测试。
+
+---
+
+## 16. 关键入口速查
+
+| 关注点 | 文件 |
+| --- | --- |
+| Application | `app/src/main/java/cc/csci/browser/CsciApp.kt` |
+| Activity / Compose 宿主 | `app/src/main/java/cc/csci/browser/app/MainActivity.kt` |
+| 依赖装配 | `app/src/main/java/cc/csci/browser/app/BrowserAppRuntime.kt` |
+| 导航 | `app/src/main/java/cc/csci/browser/ui/AppNavHost.kt` |
+| 浏览器中枢 | `app/src/main/java/cc/csci/browser/core/browser/BrowserController.kt` |
+| WebView 创建 | `app/src/main/java/cc/csci/browser/core/web/BrowserWebFactory.kt` |
+| WebView LRU | `app/src/main/java/cc/csci/browser/core/web/WebRuntimeRegistry.kt` |
+| 数据库 | `app/src/main/java/cc/csci/browser/data/room/CsciDatabase.kt` |
+| 全局设置 | `app/src/main/java/cc/csci/browser/data/repository/SettingsRepository.kt` |
+| 同步门面 | `app/src/main/java/cc/csci/browser/core/sync/SyncCoordinator.kt` |
+| WebDAV | `app/src/main/java/cc/csci/browser/services/sync/CsciWebdavRemoteStore.kt` |
+| Personal Server | `app/src/main/java/cc/csci/browser/services/sync/CsciPersonalServerInstanceService.kt` |
+| 历史同步引擎 | `app/src/main/java/cc/csci/browser/data/sync/HistorySyncEngine.kt` |
+| AI 客户端 | `app/src/main/java/cc/csci/browser/services/ai/AiChatClient.kt` |
+| 广告引擎 | `app/src/main/java/cc/csci/browser/core/adblock/AdBlockEngine.kt` |
+| 阅读模式提取 | `app/src/main/java/cc/csci/browser/core/reader/ReaderExtractionScript.kt` |
+| 空间指纹 | `app/src/main/java/cc/csci/browser/core/web/SpaceFingerprint.kt` |
+
+---
+
+## 17. 系统翻译通道多服务商改造设计（规划中，未实现）
+
+> 现状：`translateActivePage()` / `translateSelection()` 只调用 `TranslationUrls` 拼 Google 翻译 URL（§6.10）。
+> 目标：系统翻译通道支持多家内置服务商 + 用户自定义 URL 模板，可在设置中选择；不影响已有的“AI 翻译”通道。
+
+### 17.1 服务商分型
+
+| 类型 | 代表 | 接入方式 | 是否需要 Key |
+| --- | --- | --- | --- |
+| URL 型 | Google 翻译、百度翻译页、Bing 网页翻译、Yandex | 拼接翻译页 URL 后新标签打开 | 否 |
+| API 型 | DeepL、有道智云、彩云小译 | 应用内 HTTP 请求，渲染译文 | 是 |
+| 自定义模板 | 用户自填 | `{url}` / `{text}` / `{lang}` 占位符 | 视服务而定 |
+
+本期建议只做 **URL 型 + 自定义模板**；API 型作为后续扩展。
+
+### 17.2 数据模型
+
+```kotlin
+@Serializable
+data class TranslationProvider(
+    val id: String,              // "google" / "baidu" / "bing" / "custom-<hash>"
+    val name: String,            // 展示名
+    val pageUrlTemplate: String, // 整页模板，可空
+    val textUrlTemplate: String, // 选中文本模板，可空
+    val languageMap: Map<String, String> = emptyMap(), // 通用语言码 -> 该服务商码
+    val builtIn: Boolean = false
+)
+```
+
+- 新建 DataStore：`csci_translation`
+  - `selected_provider_id`：当前系统翻译服务商，默认 `google`
+  - `custom_providers`：自定义模板列表（JSON）
+- 内置服务商硬编码在 `BuiltInTranslationProviders`，不可删除、不可编辑模板。
+- 语言映射示例：通用 `zh` → Google `zh-CN`、百度 `zh`、Bing `zh-Hans`；缺省回退 `en`。
+
+### 17.3 行为流程
+
+1. `translateActivePage()`：取当前 Provider → 用 `pageUrlTemplate` 填充 `{url}`、`{lang}` → 新标签打开；模板为空则回退 Google。
+2. `translateSelection()`：取 `textUrlTemplate` → 填充 `{text}`（URL 编码、按服务商截断，默认 1500 字符）、`{lang}` → 新标签打开；模板为空时回退 Google 文本翻译。
+3. 自定义模板校验：必须 `https://`；至少包含 `{url}` 或 `{text}`；未知占位符保留原样；保存前“测试打开”一次。
+4. 目标语言仍取系统语言（`TranslationUrls.targetLanguage`），再经 Provider 的 `languageMap` 转换。
+5. 翻译请求失败/模板不可用：Toast 提示并回退 Google；不改动当前页面。
+6. AI 翻译（选中文字 → AI）保持独立，不受该设置影响。
+
+### 17.4 设置 UI
+
+- 位置：设置 → 常规 → 新增「翻译服务」（当前值显示服务商名）。
+- 对话框：
+  - 单选列表：Google（默认）/ 百度 / Bing / 自定义项
+  - 「添加自定义服务」：名称、整页模板、文本模板、目标语言码（可选）
+  - 自定义项可编辑/删除；内置项只读
+  - 帮助文案给出模板示例（`https://example.com/?to={lang}&u={url}`）
+- 站点/空间不单独覆盖翻译服务，保持全局单值（与现有翻译链路一致）。
+
+### 17.5 涉及文件（预计）
+
+| 变更 | 文件 |
+| --- | --- |
+| 新增模型与仓库 | `common/models/TranslationProvider.kt`、`data/repository/TranslationProviderRepository.kt` |
+| 内置服务商表 | `core/web/BuiltInTranslationProviders.kt` |
+| URL 构建改造 | `core/web/TranslationUrls.kt`（改为按 Provider 构建，保留 Google 兼容函数） |
+| 控制器接入 | `BrowserController.translateActivePage/translateSelection` |
+| 依赖装配 | `BrowserAppRuntime`（注入新仓库） |
+| 设置界面 | `ui/settings/SettingsScreen.kt` + 新增 `TranslationProviderDialog` |
+| 字符串资源 | `res/values/strings.xml`、`values-en/strings.xml` |
+
+### 17.6 风险与验收
+
+- 风险：第三方翻译页可能改版/下线；URL 型服务通常不支持 POST 长文本；自定义模板存在参数注入风险（必须 https + 占位符白名单）；不同服务商语言码不一致。
+- 验收：默认 Google 行为与现在完全一致；切换服务商后整页/选中翻译均使用新模板；自定义模板保存即生效；模板缺失/非法时回退 Google 且有提示；英文/中文界面文案完整；不影响 AI 翻译与阅读模式。
+
+---
+
+## 18. 浏览器能力补齐与易用性路线（规划）
+
+> 基于当前实现盘点“现代浏览器应有但尚未具备”的能力与体验优化项，按优先级给出建议方案。所有条目均为规划，不代表已实现。
+
+### 18.1 当前已具备（速览）
+
+多标签与恢复、空间隔离与指纹、广告过滤、用户脚本、阅读模式、AI（对话/总结/速读/分组）、书签（含全文搜索）、历史、阅读列表离线、下载、同步（WebDAV / Personal Server）、页内查找、源码、离线保存/截图/打印、长按菜单、剪贴板识别、视频全屏/倍速/PiP、边缘手势、桌面模式、HTTPS-only、站点权限、清除数据、崩溃日志。
+
+### 18.2 基础能力缺口（P0）
+
+| 能力 | 现状 | 建议方案 |
+| --- | --- | --- |
+| 默认浏览器 | 仅声明 VIEW http/https，未接入 `RoleManager`，系统“默认浏览器”入口不可用 | 通过 `RoleManager.createRequestRoleIntent(ROLE_BROWSER)` 引导设置；补充 `VIEW` + `BROWSABLE` 的完整性处理 |
+| 证书错误页 | 未覆写 `onReceivedSslError`，证书异常时直接终止加载，无解释页 | 增加 SSL 错误页（展示域名/错误类型/返回），默认拒绝，绝不提供“继续访问”一键放行 |
+| 安全浏览 | 未显式配置 Safe Browsing | 设置 `WebSettings.setSafeBrowsingEnabled(true)`，并对 `onSafeBrowsingHit` 提供阻断提示 |
+| 全局 User-Agent | 仅桌面模式与空间模拟 UA | 设置项：默认 / 桌面 / 自定义 UA；站点级覆盖（已有桌面开关）扩展为完整 UA |
+| 扫码 / 二维码 | 无 | 菜单增加“扫描二维码”（CameraX/ML Kit 可选）与“分享当前页二维码” |
+| 网页内通知 | 权限模型有 `NOTIFICATIONS` 但未接线 | 接入 `onPermissionRequest` 通知分支 + 站点三态权限 + 系统通知渠道，默认拒绝 |
+| 后台音频 / 媒体通知 | 无 MediaSession/前台服务 | 需要时可加前台媒体服务；至少保证 PiP 退出不打断音频 |
+| 下载增强 | 系统 DownloadManager，无进度通知/续传控制 | 增加下载完成通知、失败重试、仅 Wi-Fi 开关；私密下载写入应用私有目录 |
+| 密码与自动填充 | 无保险箱；仅 `importantForAutofill` | 接入 Android Autofill Framework 或内置加密保险箱（生物识别解锁），站点保存/填充提示 |
+
+### 18.3 隐私与安全（P1）
+
+| 项 | 建议 |
+| --- | --- |
+| 指纹防护范围 | 当前仅“空间”生效；可为普通标签提供“标准/严格”两档随机化（提示可能影响站点兼容） |
+| 无痕模式门禁 | 进入无痕前要求生物识别/设备凭据；无痕标签预览模糊（对齐鸿蒙端能力） |
+| Cookie 策略 | 增加“会话 Cookie / 全部阻止 / 白名单”档位；站点级已有覆盖 |
+| 防跟踪 | 可选 DNT / Global Privacy Control 头；第三方请求统计展示 |
+| 手动隐藏元素 | 广告过滤增加“点选页面元素生成隐藏规则”，写入自定义规则并可撤销 |
+| 危险站点提示 | 结合 Safe Browsing 命中页显示风险说明与返回按钮 |
+| 清除数据粒度 | 支持时间范围（1 小时/24 小时/7 天/全部）与按站点清除 |
+| 崩溃日志脱敏 | 导出前过滤 URL 查询串、Cookie、token 等敏感字段 |
+
+### 18.4 易用性 / 体验（P1）
+
+| 项 | 建议 |
+| --- | --- |
+| 工具栏自定义 | 按钮顺序可拖拽、可隐藏；与鸿蒙端“可拖拽底部工具栏”对齐 |
+| 主页快捷方式 | 支持编辑、拖拽排序、文件夹、批量删除；最近关闭可固定 |
+| 地址栏增强 | 点击即全选、长按粘贴并打开、复制当前 URL、编辑时显示“打开/搜索”双按钮 |
+| 标签操作 | 卡片左右滑动关闭、多选批量关闭、关闭后 Snackbar 撤销、后台标签自动休眠（按未使用时长） |
+| 标签分组持久化 | 当前 AI 分组仅运行时；支持手动命名分组并持久化到 `tab_sessions` |
+| 阅读模式 | 记住字号/主题；目录导航；朗读（TTS）；分享纯文本 |
+| 翻译体验 | 页面内嵌翻译（不跳转）作为长期目标；短期按 §17 支持多服务商 |
+| 下载体验 | 通知栏进度、断点续传、完成后一键打开、失败原因说明 |
+| 书签管理 | 拖拽排序、多选移动/删除、回收站（墓碑已具备）、重复项检测 |
+| 历史体验 | 按日期分组、关键字高亮、批量删除、与搜索建议联动 |
+| 设置体验 | 设置项搜索、最近修改置顶、每项右侧显示当前值 |
+| 首次启动 | 引导页（默认浏览器、隐私说明、导入书签、选择搜索引擎） |
+| 会话恢复 | 异常退出后提示“恢复上次标签页” |
+| 触觉与动效 | 关键操作触觉反馈可关；尊重系统“减少动画” |
+| 错误页 | 增加离线检测、刷新、复制网址、“用搜索引擎搜索该地址” |
+| 手势返回与返回栈 | 边缘返回手势与 WebView 历史栈未协调，易出现“按返回退不出页面” | 页内返回优先消费 WebView 返回栈，根页面再交还系统返回；与边缘手势按区域互斥 |
+| 纯净链接分享 | 分享链接携带 utm_* 等追踪参数 | 分享前剥离 utm/fbclid 等追踪参数，保留正文链接；提供“原样分享”开关 |
+
+### 18.5 大屏、无障碍与系统集成（P2）
+
+| 项 | 建议 |
+| --- | --- |
+| 平板 / 折叠屏 | 双栏布局（左侧标签/书签，右侧内容）；`large screen` 断点适配 |
+| 外接键盘 | Ctrl+T/W/L/R、Ctrl+Tab、Alt+←/→、F5、Esc 等快捷键 |
+| 多窗口 | 分屏/自由窗口下正确保存与恢复标签；拖放链接到其他应用 |
+| 无障碍 | 全组件 `contentDescription`、字号跟随系统、对比度校验、触控目标 ≥48dp |
+| 分享接收扩展 | 接收图片/文件分享并直接上传或打开；处理 `ACTION_VIEW` 的 file/content URI |
+| 系统通知 | 下载完成、同步失败、崩溃报告（可选）使用独立通知渠道 |
+| 后台任务 | 用 WorkManager 承载同步/规则更新，替代纯前台触发 |
+| 跨端能力 | 服务端已声明页面推送/跨端标签；Android 端补齐配对后的接收与展示 |
+| PWA | Android WebView 无 WebAPK 能力，维持“快捷方式”方案并在 UI 明确说明 |
+
+### 18.6 建议实施顺序
+
+1. **P0**：默认浏览器角色、SSL 错误页、Safe Browsing、全局 UA、扫码、通知权限、下载通知。
+2. **P1**：工具栏/主页自定义、标签手势与休眠、阅读增强、下载增强、设置搜索、手动元素隐藏、无痕门禁。
+3. **P2**：双栏大屏、键盘快捷键、后台同步（WorkManager）、跨端标签、TTS、完整无障碍。
+
+### 18.7 验收与度量建议
+
+- 性能：冷启动到可交互 < 1.5s；标签切换无重建白屏；`onTrimMemory` 后不崩溃。
+  - 实现要点（对应上述指标）：① WebView 预热池 + 多进程隔离，降低首个 WebView 初始化耗时并隔离 OOM；② `onTrimMemory` 分级响应 + LRU 回收阈值，避免多标签被系统批量回收；③ 标签休眠与"切换无白屏"冲突时，用页面快照/骨架屏过渡；④ AdBlock 规则匹配用高效数据结构，避免大规则集线性扫描；⑤ 历史/书签长列表用 `LazyColumn` + key 稳定，减少 Compose 重组。
+- 稳定性：崩溃率与 ANR 可观测（现有本地崩溃日志可作为数据源）。
+- 体验：关键路径（新标签→输入→加载→关闭）操作步数不增加；新增设置均有默认值且默认行为不变。
+- 文档：每个能力落地时同步更新本手册对应章节与状态标记（✅/⚠/❌）。
+
+### 18.8 性能专项优化（规划）
+
+> 在 18.7 指标基础上，按启动、内存、渲染、网络、存储、功耗六个维度给出可执行手段。均为规划，落地后回填本手册状态标记。
+
+| 维度 | 现状风险 | 优化手段 | 验收口径 |
+| --- | --- | --- | --- |
+| 启动 | 首个 WebView 初始化占冷启动主要耗时 | Application 阶段预热 WebView 池（1–2 个常驻）；多进程隔离 WebView，避免单页 OOM 拖垮主进程；首页壳先渲染、内容后填充 | 冷启动到可交互 < 1.5s（同 18.7） |
+| 内存与多标签 | 标签越多内存越高，系统批量回收导致白屏 | `onTrimMemory` 分级响应（UI_HIDDEN / BACKGROUND 分别降档）；LRU 阈值 + 后台标签休眠；回收前保存页面快照 | 后台回收后不崩、切回无重建白屏 |
+| 渲染与列表 | 历史/书签/下载上千条时 Compose 重组抖动 | 长列表统一 `LazyColumn` + 稳定 key；`derivedStateOf` 收敛派生状态；避免列表项内创建 lambda | 千级列表滚动无明显掉帧 |
+| 网络 | 重复请求、连接未复用 | 全局 OkHttp 连接池 + HTTP 缓存；常用站点 DNS 预解析；广告过滤规则命中结果缓存 | 同一资源二次访问命中缓存 |
+| 存储与 IO | 同步与规则解析在主线程落盘 | WebDAV 与规则解析移入后台线程；Room 批量事务；大 JSON 增量解析 | 主线程无超过 16ms 的 IO 阻塞 |
+| 功耗与后台 | 前台触发同步、定时器频繁唤醒 | WorkManager 合并周期任务并加充电/网络约束；同步失败指数退避 | 后台唤醒次数可观测且逐版下降 |

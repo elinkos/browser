@@ -1,0 +1,1089 @@
+package com.example.ui.shell
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.GppBad
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.R
+import com.example.common.BuiltInSearchEngines
+import com.example.common.SiteSettings
+import com.example.common.SpaceData
+import com.example.common.UrlUtils
+import com.example.core.web.PageErrorInfo
+import com.example.data.room.ShortcutEntity
+import com.example.ui.AddressSuggestion
+import com.example.ui.BrowserTab
+import com.example.ui.BrowserViewModel
+import com.example.ui.SuggestionKind
+import com.example.ui.components.BrowserAddressBar
+import com.example.ui.components.BrowserBottomToolBar
+import com.example.ui.theme.ThemeAccent
+import kotlinx.coroutines.launch
+
+@Composable
+fun BrowserShellScreen(
+    viewModel: BrowserViewModel,
+    onVoiceSearch: () -> Unit,
+    onNavigateTabs: () -> Unit,
+    onNavigateSpaces: () -> Unit,
+    onNavigateBookmarks: () -> Unit,
+    onNavigateHistory: () -> Unit,
+    onNavigateDownloads: () -> Unit,
+    onNavigateReadingList: () -> Unit,
+    onNavigateUserscripts: () -> Unit,
+    onNavigateSettings: () -> Unit,
+    onNavigateAdBlock: () -> Unit
+) {
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val spacesState by viewModel.spacesState.collectAsStateWithLifecycle()
+    val shortcuts by viewModel.shortcuts.collectAsStateWithLifecycle()
+    val aiSettings by viewModel.aiSettings.collectAsStateWithLifecycle()
+    val siteSettingsMap by viewModel.siteSettingsMap.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var showMenuSheet by remember { mutableStateOf(false) }
+    var showSiteSettingsSheet by remember { mutableStateOf(false) }
+    var showSiteSecuritySheet by remember { mutableStateOf(false) }
+    var showVideoSpeedSheet by remember { mutableStateOf(false) }
+    var showAddShortcutDialog by remember { mutableStateOf(false) }
+
+    val activeTab = ui.activeTab
+
+    LaunchedEffect(ui.statusBannerMessage) {
+        val msg = ui.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
+
+    LaunchedEffect(ui.recentlyClosedUndoTab?.eventId) {
+        val undo = ui.recentlyClosedUndoTab ?: return@LaunchedEffect
+        val label = undo.tab.title.ifBlank { UrlUtils.extractHost(undo.tab.url) }.take(20)
+        val res = snackbarHostState.showSnackbar(
+            message = "已关闭：$label",
+            actionLabel = "撤销",
+            duration = SnackbarDuration.Short
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            viewModel.undoLastClosedTab()
+        } else {
+            viewModel.dismissClosedTabUndo()
+        }
+    }
+
+    // Coordinate BackHandler across overlays, find-in-page, address bar, and WebView history
+    BackHandler(
+        enabled = ui.fullscreenView != null ||
+            ui.readerState.visible ||
+            ui.aiSheet.visible ||
+            ui.findInPageVisible ||
+            ui.isAddressEditing ||
+            (activeTab != null && !activeTab.isHome)
+    ) {
+        when {
+            ui.fullscreenView != null -> viewModel.onHideCustomView()
+            ui.readerState.visible -> viewModel.closeReaderMode()
+            ui.aiSheet.visible -> viewModel.closeAiSheet()
+            ui.findInPageVisible -> viewModel.openFindInPage(false)
+            ui.isAddressEditing -> {
+                focusManager.clearFocus()
+                viewModel.setAddressEditing(false)
+            }
+            activeTab != null && !activeTab.isHome -> viewModel.goBack()
+        }
+    }
+
+    val addressBarComposable: @Composable () -> Unit = {
+        BrowserAddressBar(
+            input = ui.addressInput,
+            isEditing = ui.isAddressEditing,
+            isHome = activeTab?.isHome ?: true,
+            isIncognito = activeTab?.isIncognito ?: false,
+            isLoading = activeTab?.isLoading ?: false,
+            progress = activeTab?.progress ?: 0,
+            isBookmarked = ui.isActiveBookmarked,
+            blockedCount = ui.blockedOnPageCount,
+            onInputChange = viewModel::onAddressTextChanged,
+            onFocusChange = { focused -> viewModel.setAddressEditing(focused) },
+            onSubmit = { q ->
+                focusManager.clearFocus()
+                viewModel.submitAddressInput(q)
+            },
+            onSubmitSearch = { q ->
+                focusManager.clearFocus()
+                viewModel.submitAddressInput(q, forceSearch = true)
+            },
+            onToggleBookmark = {
+                if (settings.hapticFeedbackEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.toggleBookmarkForActiveTab()
+            },
+            onVoiceSearch = onVoiceSearch,
+            onReloadOrStop = viewModel::reloadOrStop,
+            onSwitchTab = { delta ->
+                if (viewModel.switchAdjacentTab(delta) && settings.hapticFeedbackEnabled) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+            },
+            onLeadingIconClick = {
+                if (activeTab != null && !activeTab.isHome && activeTab.url.isNotBlank()) {
+                    showSiteSecuritySheet = true
+                }
+            }
+        )
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            Column(modifier = Modifier.imePadding()) {
+                if (settings.bottomAddressBar) {
+                    addressBarComposable()
+                }
+                BrowserBottomToolBar(
+                    canGoBack = activeTab?.canGoBack ?: false,
+                    canGoForward = activeTab?.canGoForward ?: false,
+                    isHome = activeTab?.isHome ?: true,
+                    tabCount = ui.tabs.size,
+                    onBack = viewModel::goBack,
+                    onBackLongPress = onNavigateHistory,
+                    onHome = viewModel::goHome,
+                    onForward = viewModel::goForward,
+                    onTabs = onNavigateTabs,
+                    onTabsLongPress = { viewModel.createNewTab() },
+                    onMenu = { showMenuSheet = true }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .statusBarsPadding()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                if (!settings.bottomAddressBar) {
+                    addressBarComposable()
+                }
+
+                AnimatedVisibility(visible = ui.findInPageVisible) {
+                    FindInPageBar(
+                        query = ui.findQuery,
+                        index = ui.findMatchIndex,
+                        total = ui.findMatchTotal,
+                        onQueryChange = viewModel::updateFindQuery,
+                        onPrev = { viewModel.findNext(false) },
+                        onNext = { viewModel.findNext(true) },
+                        onClose = { viewModel.openFindInPage(false) }
+                    )
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    if (activeTab == null || activeTab.isHome) {
+                        BrowserHomeContent(
+                            activeSpaceName = spacesState.activeSpace?.name ?: stringResource(R.string.spaces_default_name),
+                            isIncognito = activeTab?.isIncognito ?: false,
+                            shortcuts = shortcuts,
+                            aiConfigured = aiSettings.isConfigured,
+                            showOnboarding = !settings.hasCompletedOnboarding,
+                            selectedEngineId = settings.searchEngineId,
+                            selectedAccent = settings.themeAccent,
+                            bottomAddressBar = settings.bottomAddressBar,
+                            onSelectEngine = { id -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(searchEngineId = id) } } },
+                            onSelectAccent = { acc -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(themeAccent = acc) } } },
+                            onToggleBottomBar = { bottom -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(bottomAddressBar = bottom) } } },
+                            onDismissOnboarding = viewModel::completeOnboarding,
+                            onSearchClick = { viewModel.setAddressEditing(true) },
+                            onShortcutClick = { url -> viewModel.loadUrlInTab(activeTab?.id ?: return@BrowserHomeContent, url) },
+                            onDeleteShortcut = { id -> scope.launch { viewModel.runtime.shortcutRepo.deleteShortcut(id) } },
+                            onAddShortcutClick = { showAddShortcutDialog = true },
+                            onSpaceClick = onNavigateSpaces,
+                            onSpeedReadOrAi = { viewModel.openAiSheet() }
+                        )
+                    } else {
+                        WebViewContainer(
+                            tab = activeTab,
+                            viewModel = viewModel,
+                            edgeGesturesEnabled = settings.edgeSwipeGestures,
+                            hapticEnabled = settings.hapticFeedbackEnabled
+                        )
+
+                        activeTab.error?.let { err ->
+                            PageErrorOverlay(
+                                error = err,
+                                onGoBack = viewModel::goBack,
+                                onRetry = viewModel::reloadOrStop,
+                                onContinueHttp = { viewModel.continueHttpAfterHttpsOnly(err.url) },
+                                onSearchAddress = {
+                                    val searchUrl = UrlUtils.buildSearchUrl(err.url, viewModel.activeSearchUrlTemplate())
+                                    viewModel.loadUrlInTab(activeTab.id, searchUrl)
+                                }
+                            )
+                        }
+                    }
+
+                    // Address suggestions overlay
+                    if (ui.isAddressEditing && ui.suggestions.isNotEmpty()) {
+                        SuggestionsOverlay(
+                            suggestions = ui.suggestions,
+                            onSelect = { item ->
+                                focusManager.clearFocus()
+                                when (item.kind) {
+                                    SuggestionKind.ASK_AI -> {
+                                        viewModel.setAddressEditing(false)
+                                        viewModel.openAiSheet(item.target)
+                                    }
+                                    SuggestionKind.SEARCH_HISTORY -> viewModel.submitAddressInput(item.target)
+                                    else -> viewModel.loadUrlInTab(activeTab?.id ?: return@SuggestionsOverlay, item.target)
+                                }
+                            },
+                            modifier = Modifier.align(
+                                if (settings.bottomAddressBar) Alignment.BottomCenter else Alignment.TopCenter
+                            )
+                        )
+                    }
+
+                    // Clipboard URL bar
+                    ui.clipboardUrlPrompt?.let { clipUrl ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            tonalElevation = 3.dp,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(12.dp)
+                                .fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.clipboard_open), style = MaterialTheme.typography.labelMedium)
+                                    Text(clipUrl, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                TextButton(onClick = {
+                                    viewModel.dismissClipboardPrompt()
+                                    activeTab?.let { viewModel.loadUrlInTab(it.id, clipUrl) }
+                                }) {
+                                    Text("打开")
+                                }
+                                IconButton(onClick = viewModel::dismissClipboardPrompt) {
+                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clipboard_dismiss), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fullscreen video custom view
+    ui.fullscreenView?.let { customView ->
+        AndroidView(
+            factory = { ctx ->
+                FrameLayout(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    (customView.parent as? ViewGroup)?.removeView(customView)
+                    addView(customView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+
+    if (showMenuSheet) {
+        BrowserMenuSheet(
+            isHome = activeTab?.isHome ?: true,
+            desktopMode = activeTab?.desktopMode ?: false,
+            hasVideo = activeTab?.hasVideo ?: false,
+            videoSpeed = activeTab?.videoSpeed ?: 1.0f,
+            isBookmarked = ui.isActiveBookmarked,
+            onDismiss = { showMenuSheet = false },
+            onNewTab = { viewModel.createNewTab() },
+            onNewIncognito = { viewModel.createNewTab(incognito = true) },
+            onBookmarks = onNavigateBookmarks,
+            onHistory = onNavigateHistory,
+            onDownloads = onNavigateDownloads,
+            onReadingList = onNavigateReadingList,
+            onSpaces = onNavigateSpaces,
+            onAdBlock = onNavigateAdBlock,
+            onUserscripts = onNavigateUserscripts,
+            onAiChat = { viewModel.openAiSheet() },
+            onReaderMode = viewModel::openReaderMode,
+            onFindInPage = { viewModel.openFindInPage(true) },
+            onTranslate = viewModel::translateActivePage,
+            onToggleDesktop = viewModel::toggleDesktopModeForActiveTab,
+            onSaveOffline = viewModel::saveOfflinePage,
+            onSaveReadingList = viewModel::saveToReadingList,
+            onScreenshot = viewModel::captureScreenshot,
+            onPrint = viewModel::printCurrentPage,
+            onViewSource = viewModel::viewPageSource,
+            onPinShortcut = viewModel::pinCurrentPageToHome,
+            onShare = { activeTab?.url?.let { viewModel.shareUrl(context, it, activeTab.title) } },
+            onVideoSpeed = { showVideoSpeedSheet = true },
+            onSiteSettings = { showSiteSettingsSheet = true },
+            onSettings = onNavigateSettings
+        )
+    }
+
+    if (ui.readerState.visible) {
+        ReaderModeOverlay(
+            state = ui.readerState,
+            onClose = viewModel::closeReaderMode,
+            onCycleTheme = viewModel::cycleReaderTheme,
+            onDecreaseFont = { viewModel.adjustReaderFontSize(-2) },
+            onIncreaseFont = { viewModel.adjustReaderFontSize(2) },
+            onToggleTts = viewModel::toggleReaderTts,
+            onSharePlainText = { cleanText ->
+                viewModel.shareUrl(context, cleanText)
+            }
+        )
+    }
+
+    if (ui.aiSheet.visible) {
+        AiAssistantSheet(
+            state = ui.aiSheet,
+            skills = aiSettings.skills,
+            onDismiss = viewModel::closeAiSheet,
+            onSwitchTab = { speedRead -> viewModel.openAiSheet(speedRead = speedRead) },
+            onSendMessage = { q -> viewModel.sendAiMessage(q) },
+            onStopStreaming = viewModel::stopAiStreaming,
+            onRunSkill = { skill -> viewModel.sendAiMessage(skill.promptTemplate.replace("{{content}}", "当前页面")) }
+        )
+    }
+
+    ui.pageSourceModalText?.let { src ->
+        PageSourceDialog(
+            sourceText = src,
+            onCopy = {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("HTML", it))
+                viewModel.showBanner("已复制源码")
+            },
+            onDismiss = viewModel::dismissPageSource
+        )
+    }
+
+    ui.jsDialog?.let { req ->
+        JsAlertDialog(request = req, onDismiss = viewModel::dismissJsDialog)
+    }
+
+    ui.pendingPermission?.let { pending ->
+        WebPermissionDialog(pending = pending, onDecision = viewModel::resolvePendingPermission)
+    }
+
+    ui.longPressTarget?.let { target ->
+        LongPressMenuSheet(
+            target = target,
+            onDismiss = viewModel::dismissLongPress,
+            onOpenNewTab = { url -> viewModel.createNewTab(url, incognito = activeTab?.isIncognito ?: false) },
+            onOpenIncognito = { url -> viewModel.createNewTab(url, incognito = true) },
+            onCopyUrl = { url ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("URL", url))
+                viewModel.showBanner("已复制链接")
+            },
+            onDownload = { url -> viewModel.onDownloadRequested(url, "", "", "") },
+            onShareImage = { url -> viewModel.shareUrl(context, url) }
+        )
+    }
+
+    ui.pendingDownload?.let { pending ->
+        DownloadConfirmDialog(
+            pending = pending,
+            onCopyUrl = { url ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("DownloadURL", url))
+                viewModel.dismissPendingDownload()
+                viewModel.showBanner("已复制下载链接")
+            },
+            onConfirm = { name -> viewModel.confirmPendingDownload(name) },
+            onDismiss = viewModel::dismissPendingDownload
+        )
+    }
+
+    if (showSiteSecuritySheet && activeTab != null && activeTab.url.isNotBlank()) {
+        val host = UrlUtils.extractHost(activeTab.url)
+        val currentSite = siteSettingsMap[host] ?: SiteSettings(host = host)
+        SiteSecuritySheet(
+            url = activeTab.url,
+            host = host,
+            blockedCount = ui.blockedOnPageCount,
+            siteSettings = currentSite,
+            globalBlock3p = settings.blockThirdPartyCookies,
+            onUpdate = { transform ->
+                scope.launch { viewModel.runtime.siteConfigRepo.updateSiteSettings(host, transform) }
+            },
+            onReset = {
+                scope.launch { viewModel.runtime.siteConfigRepo.resetSiteSettings(host) }
+            },
+            onOpenFullSettings = { showSiteSettingsSheet = true },
+            onDismiss = { showSiteSecuritySheet = false }
+        )
+    }
+
+    if (showSiteSettingsSheet && activeTab != null && activeTab.url.isNotBlank()) {
+        val host = UrlUtils.extractHost(activeTab.url)
+        val currentSite = siteSettingsMap[host] ?: SiteSettings(host = host)
+        SiteSettingsSheet(
+            host = host,
+            siteSettings = currentSite,
+            globalBlock3p = settings.blockThirdPartyCookies,
+            globalAutoplay = settings.autoplayAllowed,
+            onUpdate = { transform ->
+                scope.launch { viewModel.runtime.siteConfigRepo.updateSiteSettings(host, transform) }
+            },
+            onReset = {
+                scope.launch { viewModel.runtime.siteConfigRepo.resetSiteSettings(host) }
+            },
+            onDismiss = { showSiteSettingsSheet = false }
+        )
+    }
+
+    if (showVideoSpeedSheet && activeTab != null) {
+        VideoSpeedSheet(
+            currentSpeed = activeTab.videoSpeed,
+            onSelectSpeed = viewModel::setVideoPlaybackSpeed,
+            onDismiss = { showVideoSpeedSheet = false }
+        )
+    }
+
+    if (showAddShortcutDialog) {
+        AddShortcutDialog(
+            onConfirm = { title, url ->
+                scope.launch { viewModel.runtime.shortcutRepo.addShortcut(title, url) }
+                showAddShortcutDialog = false
+            },
+            onDismiss = { showAddShortcutDialog = false }
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun BrowserHomeContent(
+    activeSpaceName: String,
+    isIncognito: Boolean,
+    shortcuts: List<ShortcutEntity>,
+    aiConfigured: Boolean,
+    showOnboarding: Boolean,
+    selectedEngineId: String,
+    selectedAccent: ThemeAccent,
+    bottomAddressBar: Boolean,
+    onSelectEngine: (String) -> Unit,
+    onSelectAccent: (ThemeAccent) -> Unit,
+    onToggleBottomBar: (Boolean) -> Unit,
+    onDismissOnboarding: () -> Unit,
+    onSearchClick: () -> Unit,
+    onShortcutClick: (String) -> Unit,
+    onDeleteShortcut: (String) -> Unit,
+    onAddShortcutClick: () -> Unit,
+    onSpaceClick: () -> Unit,
+    onSpeedReadOrAi: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isIncognito) 0.14f else 0.24f),
+                        MaterialTheme.colorScheme.background
+                    )
+                )
+            )
+            .padding(horizontal = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Spacer(Modifier.height(22.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AssistChip(
+                onClick = onSpaceClick,
+                leadingIcon = { Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                label = { Text(stringResource(R.string.home_space_badge, activeSpaceName)) },
+                modifier = Modifier.testTag("home_space_chip")
+            )
+            if (aiConfigured) {
+                AssistChip(
+                    onClick = onSpeedReadOrAi,
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("AI 助手") }
+                )
+            }
+        }
+
+        if (showOnboarding && !isIncognito) {
+            Spacer(Modifier.height(12.dp))
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp).testTag("onboarding_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("欢迎使用思页浏览器", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        TextButton(onClick = onDismissOnboarding) { Text("完成") }
+                    }
+                    Text("默认搜索引擎", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BuiltInSearchEngines.all.take(4).forEach { eng ->
+                            FilterChip(
+                                selected = selectedEngineId == eng.id,
+                                onClick = { onSelectEngine(eng.id) },
+                                label = { Text(eng.name) }
+                            )
+                        }
+                    }
+                    Text("主题与布局", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThemeAccent.entries.take(4).forEach { acc ->
+                            FilterChip(
+                                selected = selectedAccent == acc,
+                                onClick = { onSelectAccent(acc) },
+                                label = { Text(acc.labelZh) }
+                            )
+                        }
+                        FilterChip(
+                            selected = bottomAddressBar,
+                            onClick = { onToggleBottomBar(!bottomAddressBar) },
+                            label = { Text(if (bottomAddressBar) "底栏模式" else "顶栏模式") }
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+
+        // Jade Brand Mark
+        Surface(
+            shape = CircleShape,
+            color = if (isIncognito) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(68.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (isIncognito) {
+                    Icon(Icons.Default.VisibilityOff, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(32.dp))
+                } else {
+                    Text(
+                        text = stringResource(R.string.brand_mark),
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = if (isIncognito) stringResource(R.string.home_incognito_title) else stringResource(R.string.app_name),
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = if (isIncognito) stringResource(R.string.home_incognito_desc) else stringResource(R.string.app_slogan),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Spacer(Modifier.height(20.dp))
+
+        // Home Search Pill
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 1.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 600.dp)
+                .height(52.dp)
+                .clickable(onClick = onSearchClick)
+                .testTag("home_search_box")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = stringResource(R.string.home_search_hint),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Spacer(Modifier.height(22.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(stringResource(R.string.home_shortcuts), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            TextButton(onClick = onAddShortcutClick) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(R.string.home_add_shortcut))
+            }
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = 76.dp),
+            contentPadding = PaddingValues(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp)
+        ) {
+            items(shortcuts, key = { it.id }) { sc ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .combinedClickable(
+                            onClick = { onShortcutClick(sc.url) },
+                            onLongClick = { onDeleteShortcut(sc.id) }
+                        )
+                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = sc.title.take(1).uppercase(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = sc.title,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WebViewContainer(
+    tab: BrowserTab,
+    viewModel: BrowserViewModel,
+    edgeGesturesEnabled: Boolean,
+    hapticEnabled: Boolean
+) {
+    val haptic = LocalHapticFeedback.current
+    var pullProgress by remember(tab.id) { mutableFloatStateOf(0f) }
+    val cachedThumbnail by produceState<Bitmap?>(initialValue = null, tab.id, tab.isIncognito) {
+        value = if (!tab.isIncognito) viewModel.loadTabThumbnail(tab.id) else null
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { ctx -> FrameLayout(ctx) },
+            update = { host ->
+                val targetWebView = viewModel.getOrCreateWebViewForTab(tab)
+                targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
+                    pullProgress = progress
+                    if (releaseTrigger) {
+                        if (hapticEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.reloadOrStop()
+                    }
+                }
+                val currentlyAttached = host.getChildAt(0)
+                if (currentlyAttached !== targetWebView) {
+                    host.removeAllViews()
+                    (targetWebView.parent as? ViewGroup)?.removeView(targetWebView)
+                    host.addView(
+                        targetWebView,
+                        FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        if (pullProgress > 0.15f) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = if (pullProgress >= 1f) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = (12 + (pullProgress.coerceIn(0f, 1.1f) * 28).toInt()).dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (pullProgress >= 1f) "松开立即刷新" else "继续下拉刷新",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = cachedThumbnail != null && tab.isLoading && tab.progress < 40,
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            cachedThumbnail?.let { bmp ->
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        if (edgeGesturesEnabled) {
+            // Left 20dp edge swipe -> goBack
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(20.dp)
+                    .fillMaxHeight()
+                    .pointerInput(tab.id) {
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                            onDragEnd = { if (totalDrag > 60f) viewModel.goBack() }
+                        )
+                    }
+            )
+            // Right 20dp edge swipe -> goForward
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(20.dp)
+                    .fillMaxHeight()
+                    .pointerInput(tab.id) {
+                        var totalDrag = 0f
+                        detectHorizontalDragGestures(
+                            onDragStart = { totalDrag = 0f },
+                            onHorizontalDrag = { _, dragAmount -> totalDrag += dragAmount },
+                            onDragEnd = { if (totalDrag < -60f) viewModel.goForward() }
+                        )
+                    }
+            )
+        }
+    }
+}
+
+@Composable
+private fun FindInPageBar(
+    query: String,
+    index: Int,
+    total: Int,
+    onQueryChange: (String) -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = onQueryChange,
+                placeholder = { Text("页内查找...") },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("$index/$total", style = MaterialTheme.typography.labelMedium)
+            IconButton(onClick = onPrev) { Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Previous") }
+            IconButton(onClick = onNext) { Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Next") }
+            IconButton(onClick = onClose) { Icon(Icons.Default.Close, contentDescription = stringResource(R.string.action_close)) }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionsOverlay(
+    suggestions: List<AddressSuggestion>,
+    onSelect: (AddressSuggestion) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 4.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+    ) {
+        LazyColumn(modifier = Modifier.fillMaxWidth().height(260.dp)) {
+            items(suggestions) { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelect(item) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val icon = when (item.kind) {
+                        SuggestionKind.ASK_AI -> Icons.Default.AutoAwesome
+                        SuggestionKind.BOOKMARK, SuggestionKind.ARCHIVE_FTS -> Icons.Default.Bookmark
+                        SuggestionKind.HISTORY -> Icons.Default.History
+                        SuggestionKind.SEARCH_HISTORY -> Icons.Default.Search
+                    }
+                    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageErrorOverlay(
+    error: PageErrorInfo,
+    onGoBack: () -> Unit,
+    onRetry: () -> Unit,
+    onContinueHttp: () -> Unit,
+    onSearchAddress: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = if (error.isSslError) Icons.Default.GppBad else Icons.Default.ErrorOutline,
+                contentDescription = null,
+                tint = if (error.isSslError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = stringResource(
+                    when {
+                        error.isSslError -> R.string.ssl_error_title
+                        error.isHttpsOnlyFallback -> R.string.https_only_title
+                        else -> R.string.error_page_title
+                    }
+                ),
+                style = MaterialTheme.typography.headlineSmall
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (error.isSslError) {
+                    stringResource(R.string.ssl_error_desc, UrlUtils.extractHost(error.url), error.description)
+                } else {
+                    "${error.url}\n${error.description}"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(24.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (error.isSslError) {
+                    Button(onClick = onGoBack) {
+                        Text(stringResource(R.string.ssl_error_go_back))
+                    }
+                } else {
+                    Button(onClick = onRetry) {
+                        Text(stringResource(R.string.error_retry))
+                    }
+                    if (error.isHttpsOnlyFallback) {
+                        OutlinedButton(onClick = onContinueHttp) {
+                            Text(stringResource(R.string.https_only_continue_http))
+                        }
+                    } else {
+                        FilledTonalButton(onClick = onSearchAddress) {
+                            Text(stringResource(R.string.error_search_instead))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddShortcutDialog(
+    onConfirm: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var title by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("https://") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.home_add_shortcut)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("名称") }, singleLine = true)
+                OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("网址") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { if (url.isNotBlank()) onConfirm(title, url) }) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+        }
+    )
+}

@@ -1,0 +1,1358 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.speech.tts.TextToSpeech
+import android.view.View
+import android.webkit.GeolocationPermissions
+import android.webkit.PermissionRequest
+import android.webkit.URLUtil
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.CsciApp
+import com.example.common.AdBlockSettings
+import com.example.common.BuiltInSearchEngines
+import com.example.common.NetscapeBookmarksCodec
+import com.example.common.PermissionState
+import com.example.common.SitePermissionType
+import com.example.common.SiteSettings
+import com.example.common.SpaceData
+import com.example.common.SyncProviderType
+import com.example.common.UrlUtils
+import com.example.common.UserScript
+import com.example.core.reader.ReaderExtractor
+import com.example.core.reader.ReaderTheme
+import com.example.core.web.AiSelectionWebView
+import com.example.core.web.JsDialogRequest
+import com.example.core.web.PageErrorInfo
+import com.example.core.web.SelectionAction
+import com.example.core.web.TranslationUrls
+import com.example.core.web.WebEventListener
+import com.example.data.repository.AiSettingsState
+import com.example.data.repository.BrowserSettings
+import com.example.data.repository.SpacesState
+import com.example.data.repository.TranslationSettings
+import com.example.data.room.BookmarkEntity
+import com.example.data.room.DownloadRecordEntity
+import com.example.data.room.TabSessionEntity
+import com.example.services.ai.AiChatClient
+import com.example.services.ai.AiChatMessage
+import com.example.services.ai.AiStreamEvent
+import com.example.services.capture.PageCaptureService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
+
+class BrowserViewModel(application: Application) : AndroidViewModel(application), WebEventListener {
+
+    val runtime = (application as CsciApp).runtime
+
+    val settings: StateFlow<BrowserSettings> = runtime.settingsRepo.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BrowserSettings())
+
+    val spacesState: StateFlow<SpacesState> = runtime.spaceRepo.state
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SpacesState())
+
+    val aiSettings: StateFlow<AiSettingsState> = runtime.aiSettingsRepo.state
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AiSettingsState())
+
+    val translationSettings: StateFlow<TranslationSettings> = runtime.translationRepo.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), TranslationSettings())
+
+    val adBlockSettings: StateFlow<AdBlockSettings> = runtime.adBlockRepo.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AdBlockSettings())
+
+    val userscripts: StateFlow<List<UserScript>> = runtime.userscriptRepo.scripts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val siteSettingsMap: StateFlow<Map<String, SiteSettings>> = runtime.siteConfigRepo.siteSettingsMap
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val sitePermissions = runtime.siteConfigRepo.sitePermissions
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val shortcuts = runtime.shortcutRepo.shortcuts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bookmarks = runtime.bookmarkRepo.activeBookmarks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val readingList = runtime.readingListRepo.items
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloads = runtime.downloadRepo.records
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val syncConfig = runtime.syncConfigRepo.config
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.common.SyncConfig())
+
+    private val _uiState = MutableStateFlow(BrowserUiState())
+    val uiState: StateFlow<BrowserUiState> = _uiState.asStateFlow()
+
+    private val allSpaceTabs = LinkedHashMap<String, MutableList<BrowserTab>>()
+    private val activeTabPerSpace = HashMap<String, String>()
+    private var lastPromptedClipboard: String? = null
+    private var suggestionJob: Job? = null
+    private var aiStreamJob: Job? = null
+    private var tts: TextToSpeech? = null
+
+    init {
+        viewModelScope.launch {
+            withContext(Dispatchers.Main) {
+                runtime.webRegistry.warmUpWebView()
+            }
+            val initialState = runtime.spaceRepo.state.first()
+            restoreTabsForSpace(initialState.activeSpaceId)
+        }
+        viewModelScope.launch {
+            combine(runtime.settingsRepo.settings, runtime.siteConfigRepo.siteSettingsMap) { s, sites ->
+                s to sites
+            }.collect { (s, sites) ->
+                val spaceMap = spacesState.value.spaces.associateBy { it.id }
+                runtime.webRegistry.applyGlobalSettings(s, sites, spaceMap)
+            }
+        }
+        viewModelScope.launch {
+            runtime.adBlockRepo.settings.collect { ad ->
+                runtime.adBlockEngine.reloadFromDisk(ad)
+            }
+        }
+    }
+
+    private suspend fun restoreTabsForSpace(spaceId: String) {
+        val existing = allSpaceTabs[spaceId]
+        if (existing != null && existing.isNotEmpty()) {
+            publishSpaceTabs(spaceId)
+            return
+        }
+        val saved = runtime.tabSessionRepo.getTabsForSpace(spaceId)
+        val restored = if (saved.isNotEmpty()) {
+            saved.map {
+                BrowserTab(
+                    id = it.id,
+                    spaceId = it.spaceId,
+                    url = it.url,
+                    title = it.title,
+                    isHome = it.isHome,
+                    isPinned = it.isPinned,
+                    groupName = it.groupName,
+                    desktopMode = it.desktopMode
+                )
+            }.toMutableList()
+        } else {
+            mutableListOf(
+                BrowserTab(id = UUID.randomUUID().toString(), spaceId = spaceId, isHome = true)
+            )
+        }
+        allSpaceTabs[spaceId] = restored
+        activeTabPerSpace[spaceId] = restored.first().id
+        publishSpaceTabs(spaceId)
+    }
+
+    private fun publishSpaceTabs(spaceId: String) {
+        val list = allSpaceTabs[spaceId].orEmpty().toList()
+        val activeId = activeTabPerSpace[spaceId]?.takeIf { id -> list.any { it.id == id } }
+            ?: list.firstOrNull()?.id.orEmpty()
+        activeTabPerSpace[spaceId] = activeId
+        runtime.currentActiveTabId = activeId
+        val activeTab = list.find { it.id == activeId }
+        _uiState.update {
+            it.copy(
+                tabs = list,
+                activeTabId = activeId,
+                addressInput = if (activeTab == null || activeTab.isHome) "" else activeTab.url,
+                blockedOnPageCount = 0
+            )
+        }
+        refreshBookmarkFlag(activeTab?.url.orEmpty())
+    }
+
+    private fun persistCurrentSpaceTabs() {
+        val spaceId = spacesState.value.activeSpaceId
+        val list = allSpaceTabs[spaceId].orEmpty().filterNot { it.isIncognito }
+        viewModelScope.launch {
+            val entities = list.mapIndexed { idx, tab ->
+                TabSessionEntity(
+                    id = tab.id,
+                    spaceId = spaceId,
+                    url = tab.url,
+                    title = tab.title,
+                    isHome = tab.isHome,
+                    isPinned = tab.isPinned,
+                    groupName = tab.groupName,
+                    desktopMode = tab.desktopMode,
+                    position = idx
+                )
+            }
+            runtime.tabSessionRepo.saveTabsForSpace(spaceId, entities)
+        }
+    }
+
+    fun switchSpace(spaceId: String) {
+        viewModelScope.launch {
+            runtime.spaceRepo.setActiveSpace(spaceId)
+            restoreTabsForSpace(spaceId)
+        }
+    }
+
+    fun deleteSpace(space: SpaceData) {
+        if (space.id == SpaceData.DEFAULT_SPACE_ID) return
+        viewModelScope.launch {
+            val wasActive = spacesState.value.activeSpaceId == space.id
+            runtime.webRegistry.deleteSpaceData(space.id, space.profileName)
+            allSpaceTabs.remove(space.id)
+            activeTabPerSpace.remove(space.id)
+            runtime.tabSessionRepo.clearSpaceTabs(space.id)
+            runtime.tabSessionRepo.clearSpaceRecentlyClosed(space.id)
+            runtime.historyRepo.clearSpaceHistory(space.id)
+            runtime.spaceRepo.deleteSpace(space.id)
+            if (wasActive) {
+                switchSpace(SpaceData.DEFAULT_SPACE_ID)
+            }
+            showBanner("已删除空间「${space.name}」并清理全部隔离数据")
+        }
+    }
+
+    fun activeSearchUrlTemplate(): String {
+        val space = spacesState.value.activeSpace
+        val engineId = space?.searchEngineIdOverride?.takeIf { it.isNotBlank() } ?: settings.value.searchEngineId
+        return BuiltInSearchEngines.findById(engineId, settings.value.customSearchEngines).searchUrlTemplate
+    }
+
+    fun createNewTab(url: String? = null, incognito: Boolean = false, select: Boolean = true): String {
+        val spaceId = spacesState.value.activeSpaceId
+        val tabId = UUID.randomUUID().toString()
+        val targetUrl = url?.trim().orEmpty()
+        val isHome = targetUrl.isEmpty()
+        val newTab = BrowserTab(
+            id = tabId,
+            spaceId = spaceId,
+            url = targetUrl,
+            title = if (isHome) "" else UrlUtils.extractHost(targetUrl),
+            isHome = isHome,
+            isIncognito = incognito
+        )
+        val list = allSpaceTabs.getOrPut(spaceId) { mutableListOf() }
+        list.add(newTab)
+        if (select) {
+            activeTabPerSpace[spaceId] = tabId
+        }
+        publishSpaceTabs(spaceId)
+        persistCurrentSpaceTabs()
+        if (!isHome && select) {
+            loadUrlInTab(tabId, targetUrl)
+        }
+        return tabId
+    }
+
+    fun selectTab(tabId: String) {
+        val spaceId = spacesState.value.activeSpaceId
+        activeTabPerSpace[spaceId] = tabId
+        publishSpaceTabs(spaceId)
+    }
+
+    fun switchAdjacentTab(delta: Int): Boolean {
+        val spaceId = spacesState.value.activeSpaceId
+        val list = allSpaceTabs[spaceId] ?: return false
+        if (list.size <= 1) return false
+        val currentIdx = list.indexOfFirst { it.id == activeTabPerSpace[spaceId] }.coerceAtLeast(0)
+        val nextIdx = (currentIdx + delta).coerceIn(0, list.lastIndex)
+        if (nextIdx == currentIdx) return false
+        activeTabPerSpace[spaceId] = list[nextIdx].id
+        publishSpaceTabs(spaceId)
+        return true
+    }
+
+    fun closeTab(tabId: String) {
+        val spaceId = spacesState.value.activeSpaceId
+        val list = allSpaceTabs[spaceId] ?: return
+        val idx = list.indexOfFirst { it.id == tabId }
+        if (idx < 0) return
+        val victim = list.removeAt(idx)
+        runtime.webRegistry.destroyTab(tabId, victim.isIncognito, settings.value.clearCookiesOnIncognitoExit)
+        if (!victim.isIncognito && !victim.isHome && victim.url.isNotBlank()) {
+            viewModelScope.launch {
+                runtime.tabSessionRepo.pushRecentlyClosed(spaceId, victim.url, victim.title)
+            }
+        }
+        val undoRecord = if (!victim.isHome && victim.url.isNotBlank()) ClosedTabUndo(victim, idx) else null
+        if (list.isEmpty()) {
+            list.add(BrowserTab(id = UUID.randomUUID().toString(), spaceId = spaceId, isHome = true))
+        }
+        if (activeTabPerSpace[spaceId] == tabId) {
+            val nextIdx = (idx - 1).coerceAtLeast(0).coerceAtMost(list.lastIndex)
+            activeTabPerSpace[spaceId] = list[nextIdx].id
+        }
+        publishSpaceTabs(spaceId)
+        persistCurrentSpaceTabs()
+        if (undoRecord != null) {
+            _uiState.update { it.copy(recentlyClosedUndoTab = undoRecord) }
+        }
+    }
+
+    fun undoLastClosedTab() {
+        val undo = _uiState.value.recentlyClosedUndoTab ?: return
+        _uiState.update { it.copy(recentlyClosedUndoTab = null) }
+        val spaceId = undo.tab.spaceId
+        if (spaceId != spacesState.value.activeSpaceId) {
+            switchSpace(spaceId)
+        }
+        val list = allSpaceTabs.getOrPut(spaceId) { mutableListOf() }
+        if (list.size == 1 && list.first().isHome && list.first().url.isBlank()) {
+            list.clear()
+        }
+        val insertAt = undo.index.coerceIn(0, list.size)
+        val restored = undo.tab.copy(id = UUID.randomUUID().toString(), error = null, isLoading = false, progress = 0)
+        list.add(insertAt, restored)
+        activeTabPerSpace[spaceId] = restored.id
+        publishSpaceTabs(spaceId)
+        persistCurrentSpaceTabs()
+        if (!restored.isHome && restored.url.isNotBlank()) {
+            loadUrlInTab(restored.id, restored.url)
+        }
+    }
+
+    fun dismissClosedTabUndo() {
+        _uiState.update { it.copy(recentlyClosedUndoTab = null) }
+    }
+
+    fun closeAllTabs() {
+        val spaceId = spacesState.value.activeSpaceId
+        val list = allSpaceTabs[spaceId].orEmpty().toList()
+        list.forEach { tab ->
+            runtime.webRegistry.destroyTab(tab.id, tab.isIncognito, settings.value.clearCookiesOnIncognitoExit)
+        }
+        allSpaceTabs[spaceId] = mutableListOf(
+            BrowserTab(id = UUID.randomUUID().toString(), spaceId = spaceId, isHome = true)
+        )
+        activeTabPerSpace[spaceId] = allSpaceTabs[spaceId]!!.first().id
+        publishSpaceTabs(spaceId)
+        persistCurrentSpaceTabs()
+    }
+
+    fun togglePinTab(tabId: String) {
+        updateTab(tabId) { it.copy(isPinned = !it.isPinned) }
+        val spaceId = spacesState.value.activeSpaceId
+        allSpaceTabs[spaceId]?.sortByDescending { it.isPinned }
+        publishSpaceTabs(spaceId)
+        persistCurrentSpaceTabs()
+    }
+
+    fun setTabGroup(tabId: String, groupName: String?) {
+        updateTab(tabId) { it.copy(groupName = groupName?.trim()?.ifEmpty { null }) }
+        persistCurrentSpaceTabs()
+    }
+
+    fun ungroupAllTabs() {
+        val spaceId = spacesState.value.activeSpaceId
+        allSpaceTabs[spaceId]?.replaceAll { it.copy(groupName = null) }
+        publishSpaceTabs(spaceId)
+        persistCurrentSpaceTabs()
+    }
+
+    fun getOrCreateWebViewForTab(tab: BrowserTab): AiSelectionWebView {
+        val space = spacesState.value.spaces.find { it.id == tab.spaceId }
+        val host = UrlUtils.extractHost(tab.url)
+        val wv = runtime.webRegistry.getOrCreateWebView(
+            tabId = tab.id,
+            space = space,
+            isIncognito = tab.isIncognito,
+            desktopMode = tab.desktopMode,
+            settings = settings.value,
+            siteSettings = siteSettingsMap.value[host],
+            adBlockSettings = adBlockSettings.value,
+            userscripts = userscripts.value,
+            listener = this
+        )
+        if (!tab.isHome && tab.url.isNotBlank() && wv.url.isNullOrBlank()) {
+            runtime.webRegistry.loadUrlWithSpaceHeaders(wv, tab.url, space)
+        }
+        return wv
+    }
+
+    fun submitAddressInput(rawInput: String, forceSearch: Boolean = false, forceUrl: Boolean = false) {
+        val tab = _uiState.value.activeTab ?: return
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return
+        val template = activeSearchUrlTemplate()
+        val resolved = when {
+            forceSearch -> UrlUtils.buildSearchUrl(trimmed, template)
+            forceUrl -> if (trimmed.contains("://")) trimmed else "https://$trimmed"
+            else -> UrlUtils.resolveInput(trimmed, template)
+        }
+        if (resolved.isBlank()) return
+        if (!tab.isIncognito && (forceSearch || (!trimmed.contains(".") && !trimmed.startsWith("http")))) {
+            viewModelScope.launch { runtime.historyRepo.recordSearchQuery(tab.spaceId, trimmed) }
+        }
+        _uiState.update { it.copy(isAddressEditing = false, suggestions = emptyList()) }
+        loadUrlInTab(tab.id, resolved)
+    }
+
+    suspend fun loadTabThumbnail(tabId: String): Bitmap? = withContext(Dispatchers.IO) {
+        runtime.stateStore.loadThumbnail(tabId)
+    }
+
+    fun completeOnboarding() {
+        viewModelScope.launch {
+            runtime.settingsRepo.update { it.copy(hasCompletedOnboarding = true) }
+        }
+    }
+
+    fun loadUrlInTab(tabId: String, rawUrl: String) {
+        val upgraded = UrlUtils.upgradeToHttpsIfNeeded(rawUrl.trim(), settings.value.httpsOnly)
+        updateTab(tabId) {
+            it.copy(
+                url = upgraded,
+                isHome = false,
+                error = null,
+                hasVideo = false,
+                videoSpeed = 1.0f
+            )
+        }
+        if (tabId == _uiState.value.activeTabId) {
+            _uiState.update { it.copy(addressInput = upgraded, isAddressEditing = false, suggestions = emptyList()) }
+        }
+        val tab = findTab(tabId) ?: return
+        val wv = getOrCreateWebViewForTab(tab)
+        val space = spacesState.value.spaces.find { it.id == tab.spaceId }
+        runtime.webRegistry.loadUrlWithSpaceHeaders(wv, upgraded, space)
+        persistCurrentSpaceTabs()
+    }
+
+    fun goHome() {
+        val tab = _uiState.value.activeTab ?: return
+        val customHome = settings.value.customHomepage.trim()
+        if (customHome.isNotBlank()) {
+            val url = if (customHome.startsWith("http://") || customHome.startsWith("https://")) customHome else "https://$customHome"
+            loadUrlInTab(tab.id, url)
+        } else {
+            updateTab(tab.id) { it.copy(isHome = true, url = "", title = "", error = null, isLoading = false) }
+            _uiState.update { it.copy(addressInput = "", isAddressEditing = false, suggestions = emptyList()) }
+            persistCurrentSpaceTabs()
+        }
+    }
+
+    fun goBack() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id)
+        if (!tab.isHome && wv != null && wv.canGoBack()) {
+            wv.goBack()
+        } else if (!tab.isHome) {
+            updateTab(tab.id) { it.copy(isHome = true, url = "", title = "", error = null) }
+            _uiState.update { it.copy(addressInput = "") }
+        }
+    }
+
+    fun goForward() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id)
+        if (wv != null && wv.canGoForward()) {
+            if (tab.isHome) updateTab(tab.id) { it.copy(isHome = false) }
+            wv.goForward()
+        }
+    }
+
+    fun reloadOrStop() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        if (tab.isLoading) wv.stopLoading() else wv.reload()
+    }
+
+    fun onAddressTextChanged(text: String) {
+        _uiState.update { it.copy(addressInput = text, isAddressEditing = true) }
+        suggestionJob?.cancel()
+        suggestionJob = viewModelScope.launch {
+            delay(120)
+            val q = text.trim()
+            if (q.isEmpty()) {
+                _uiState.update { it.copy(suggestions = emptyList()) }
+                return@launch
+            }
+            val spaceId = spacesState.value.activeSpaceId
+            val list = mutableListOf<AddressSuggestion>()
+            if (aiSettings.value.isConfigured) {
+                list.add(AddressSuggestion("问 AI：$q", "在内置 AI 助手中对话", q, SuggestionKind.ASK_AI))
+            }
+            runtime.historyRepo.suggestSearchQueries(spaceId, q).forEach {
+                list.add(AddressSuggestion(it.query, "搜索历史", it.query, SuggestionKind.SEARCH_HISTORY))
+            }
+            runtime.bookmarkRepo.searchBookmarks(q).forEach {
+                list.add(AddressSuggestion(it.title, it.url, it.url, SuggestionKind.BOOKMARK))
+            }
+            runtime.bookmarkRepo.searchArchiveFts(q).forEach { arch ->
+                if (list.none { it.target == arch.url }) {
+                    list.add(AddressSuggestion(arch.title, "书签全文匹配 · ${arch.url}", arch.url, SuggestionKind.ARCHIVE_FTS))
+                }
+            }
+            runtime.historyRepo.searchHistory(spaceId, q).forEach { hist ->
+                if (list.none { it.target == hist.url }) {
+                    list.add(AddressSuggestion(hist.title, hist.url, hist.url, SuggestionKind.HISTORY))
+                }
+            }
+            _uiState.update { it.copy(suggestions = list.take(10)) }
+        }
+    }
+
+    fun setAddressEditing(editing: Boolean) {
+        val active = _uiState.value.activeTab
+        _uiState.update {
+            it.copy(
+                isAddressEditing = editing,
+                addressInput = if (editing) (active?.url.orEmpty()) else (if (active?.isHome == true) "" else active?.url.orEmpty()),
+                suggestions = if (!editing) emptyList() else it.suggestions
+            )
+        }
+    }
+
+    fun checkClipboardOnResume(context: Context) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = cm.primaryClip ?: return
+        if (clip.itemCount == 0) return
+        val text = clip.getItemAt(0).coerceToText(context)?.toString()
+        val found = UrlUtils.extractHttpUrlFromText(text)
+        if (found != null && found != lastPromptedClipboard && found != _uiState.value.activeTab?.url) {
+            lastPromptedClipboard = found
+            _uiState.update { it.copy(clipboardUrlPrompt = found) }
+        }
+    }
+
+    fun dismissClipboardPrompt() {
+        _uiState.update { it.copy(clipboardUrlPrompt = null) }
+    }
+
+    fun markSyncPendingIfEnabled() {
+        val cfg = syncConfig.value
+        if (cfg.providerType != SyncProviderType.NONE && cfg.bookmarkSyncEnabled) {
+            viewModelScope.launch {
+                runtime.syncConfigRepo.update { it.copy(hasPendingChanges = true) }
+            }
+        }
+    }
+
+    fun toggleBookmarkForActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.isHome || tab.url.isBlank()) return
+        val wv = runtime.webRegistry.getExisting(tab.id)
+        if (wv != null) {
+            wv.evaluateJavascript("(function(){return (document.body&&document.body.innerText)||'';})()") { raw ->
+                val text = AiSelectionWebView.decodeJsString(raw)
+                viewModelScope.launch {
+                    val added = runtime.bookmarkRepo.toggleBookmark(tab.title, tab.url, extractedText = text)
+                    markSyncPendingIfEnabled()
+                    _uiState.update {
+                        it.copy(
+                            isActiveBookmarked = added,
+                            statusBannerMessage = if (added) "已加入书签并归档正文" else "已从书签移除"
+                        )
+                    }
+                }
+            }
+        } else {
+            viewModelScope.launch {
+                val added = runtime.bookmarkRepo.toggleBookmark(tab.title, tab.url)
+                markSyncPendingIfEnabled()
+                _uiState.update { it.copy(isActiveBookmarked = added) }
+            }
+        }
+    }
+
+    fun toggleDesktopModeForActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        val next = !tab.desktopMode
+        updateTab(tab.id) { it.copy(desktopMode = next) }
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        val space = spacesState.value.spaces.find { it.id == tab.spaceId }
+        val host = UrlUtils.extractHost(tab.url)
+        runtime.webRegistry.applyRuntimeSettings(wv, space, tab.isIncognito, next, settings.value, siteSettingsMap.value[host])
+        wv.reload()
+    }
+
+    fun openFindInPage(visible: Boolean) {
+        val tab = _uiState.value.activeTab
+        val wv = tab?.let { runtime.webRegistry.getExisting(it.id) }
+        if (!visible) {
+            wv?.clearMatches()
+            _uiState.update { it.copy(findInPageVisible = false, findQuery = "", findMatchIndex = 0, findMatchTotal = 0) }
+        } else {
+            _uiState.update { it.copy(findInPageVisible = true) }
+        }
+    }
+
+    fun updateFindQuery(query: String) {
+        _uiState.update { it.copy(findQuery = query) }
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        wv.setFindListener { activeOrdinal, numberOfMatches, _ ->
+            _uiState.update {
+                it.copy(
+                    findMatchIndex = if (numberOfMatches > 0) activeOrdinal + 1 else 0,
+                    findMatchTotal = numberOfMatches
+                )
+            }
+        }
+        if (query.isEmpty()) wv.clearMatches() else wv.findAllAsync(query)
+    }
+
+    fun findNext(forward: Boolean) {
+        val tab = _uiState.value.activeTab ?: return
+        runtime.webRegistry.getExisting(tab.id)?.findNext(forward)
+    }
+
+    fun openReaderMode() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        val savedTheme = ReaderTheme.fromId(settings.value.readerTheme)
+        val savedSize = settings.value.readerFontSizeSp
+        _uiState.update {
+            it.copy(
+                readerState = it.readerState.copy(
+                    visible = true,
+                    loading = true,
+                    theme = savedTheme,
+                    fontSizeSp = savedSize
+                )
+            )
+        }
+        wv.evaluateJavascript(ReaderExtractor.extractionJs) { raw ->
+            val article = ReaderExtractor.parseResult(raw)
+            _uiState.update {
+                it.copy(readerState = it.readerState.copy(loading = false, article = article))
+            }
+        }
+    }
+
+    fun closeReaderMode() {
+        stopTts()
+        _uiState.update { it.copy(readerState = it.readerState.copy(visible = false)) }
+    }
+
+    fun cycleReaderTheme() {
+        val nextTheme = _uiState.value.readerState.theme.next()
+        _uiState.update { it.copy(readerState = it.readerState.copy(theme = nextTheme)) }
+        viewModelScope.launch {
+            runtime.settingsRepo.update { it.copy(readerTheme = nextTheme.id) }
+        }
+    }
+
+    fun adjustReaderFontSize(delta: Int) {
+        val next = (_uiState.value.readerState.fontSizeSp + delta).coerceIn(12, 28)
+        _uiState.update { it.copy(readerState = it.readerState.copy(fontSizeSp = next)) }
+        viewModelScope.launch {
+            runtime.settingsRepo.update { it.copy(readerFontSizeSp = next) }
+        }
+    }
+
+    fun toggleReaderTts() {
+        val reader = _uiState.value.readerState
+        if (reader.isSpeaking) {
+            stopTts()
+            return
+        }
+        val text = reader.article?.let { "${it.title}。\n${it.paragraphs.joinToString("\n")}" }.orEmpty()
+        if (text.isBlank()) return
+        if (tts == null) {
+            tts = TextToSpeech(getApplication()) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    tts?.language = Locale.getDefault()
+                    tts?.speak(text.take(3800), TextToSpeech.QUEUE_FLUSH, null, "csci_reader")
+                    _uiState.update { it.copy(readerState = it.readerState.copy(isSpeaking = true)) }
+                }
+            }
+        } else {
+            tts?.speak(text.take(3800), TextToSpeech.QUEUE_FLUSH, null, "csci_reader")
+            _uiState.update { it.copy(readerState = it.readerState.copy(isSpeaking = true)) }
+        }
+    }
+
+    private fun stopTts() {
+        tts?.stop()
+        _uiState.update { it.copy(readerState = it.readerState.copy(isSpeaking = false)) }
+    }
+
+    fun viewPageSource() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        wv.evaluateJavascript("(function(){return document.documentElement?document.documentElement.outerHTML:'';})()") { raw ->
+            val html = AiSelectionWebView.decodeJsString(raw).take(400_000)
+            _uiState.update { it.copy(pageSourceModalText = html.ifBlank { "<!-- empty -->" }) }
+        }
+    }
+
+    fun dismissPageSource() {
+        _uiState.update { it.copy(pageSourceModalText = null) }
+    }
+
+    fun translateActivePage() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.url.isBlank()) return
+        val url = TranslationUrls.buildPageTranslationUrl(translationSettings.value.activeProvider, tab.url)
+        createNewTab(url, incognito = tab.isIncognito, select = true)
+    }
+
+    fun saveOfflinePage() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        viewModelScope.launch {
+            val saved = PageCaptureService.saveOfflineArchive(getApplication(), wv, tab.title)
+            showBanner(if (saved != null) "已保存离线网页：$saved" else "保存失败")
+        }
+    }
+
+    fun saveToReadingList() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        viewModelScope.launch {
+            val path = PageCaptureService.saveOfflineArchive(
+                getApplication(), wv, tab.title, runtime.readingListRepo.snapshotsDir
+            )
+            if (path != null) {
+                runtime.readingListRepo.saveItem(tab.url, tab.title, tab.url, path)
+                showBanner("已加入稍后阅读（离线快照已就绪）")
+            } else {
+                showBanner("保存稍后阅读失败")
+            }
+        }
+    }
+
+    fun openReadingListItem(snapshotPath: String, fallbackUrl: String) {
+        val fileName = java.io.File(snapshotPath).name
+        val target = if (fileName.isNotBlank() && java.io.File(snapshotPath).exists()) {
+            "https://${com.example.core.web.WebRuntimeRegistry.READING_VIRTUAL_HOST}/$fileName"
+        } else {
+            fallbackUrl
+        }
+        createNewTab(target, select = true)
+    }
+
+    fun captureScreenshot() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        viewModelScope.launch {
+            val file = PageCaptureService.saveScreenshot(getApplication(), wv, tab.title)
+            showBanner(if (file != null) "截图已保存：$file" else "截图失败")
+        }
+    }
+
+    fun printCurrentPage() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        PageCaptureService.printWebPage(getApplication(), wv, tab.title)
+    }
+
+    fun pinCurrentPageToHome() {
+        val tab = _uiState.value.activeTab ?: return
+        if (tab.url.isBlank()) return
+        val requested = PageCaptureService.pinShortcutToHomeScreen(getApplication(), tab.url, tab.title, tab.favicon)
+        showBanner(if (requested) "已发起桌面快捷方式创建请求" else "已添加到应用动态快捷方式")
+    }
+
+    fun shareUrl(context: Context, rawUrl: String, title: String = "") {
+        val finalUrl = if (settings.value.stripTrackingParamsOnShare) {
+            UrlUtils.stripTrackingParameters(rawUrl)
+        } else {
+            rawUrl
+        }
+        val text = if (title.isNotBlank()) "$title\n$finalUrl" else finalUrl
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(Intent.createChooser(intent, "分享").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    fun setVideoPlaybackSpeed(speed: Float) {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        updateTab(tab.id) { it.copy(videoSpeed = speed) }
+        wv.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){v.playbackRate=$speed;});", null)
+    }
+
+    fun continueHttpAfterHttpsOnly(url: String) {
+        val tab = _uiState.value.activeTab ?: return
+        val httpUrl = if (url.startsWith("https://")) "http://${url.removePrefix("https://")}" else url
+        updateTab(tab.id) { it.copy(error = null, url = httpUrl) }
+        val space = spacesState.value.spaces.find { it.id == tab.spaceId }
+        runtime.webRegistry.getExisting(tab.id)?.let { wv ->
+            runtime.webRegistry.loadUrlWithSpaceHeaders(wv, httpUrl, space)
+        }
+    }
+
+    // --- AI Features ---
+
+    fun openAiSheet(initialPrompt: String? = null, speedRead: Boolean = false) {
+        _uiState.update {
+            it.copy(
+                aiSheet = it.aiSheet.copy(
+                    visible = true,
+                    isSpeedReadTab = speedRead,
+                    errorMessage = null
+                )
+            )
+        }
+        if (speedRead) {
+            runSpeedReadOnActivePage()
+        } else if (!initialPrompt.isNullOrBlank()) {
+            sendAiMessage(initialPrompt, includePageContext = true)
+        }
+    }
+
+    fun closeAiSheet() {
+        aiStreamJob?.cancel()
+        _uiState.update { it.copy(aiSheet = it.aiSheet.copy(visible = false, isStreaming = false)) }
+    }
+
+    fun stopAiStreaming() {
+        aiStreamJob?.cancel()
+        _uiState.update { it.copy(aiSheet = it.aiSheet.copy(isStreaming = false)) }
+    }
+
+    fun sendAiMessage(userText: String, includePageContext: Boolean = true) {
+        val text = userText.trim()
+        if (text.isEmpty()) return
+        val state = aiSettings.value
+        if (!state.enabled) {
+            _uiState.update { it.copy(aiSheet = it.aiSheet.copy(errorMessage = "请先在「设置 → AI 助手」开启并配置服务商")) }
+            return
+        }
+
+        val tab = _uiState.value.activeTab
+        val wv = if (includePageContext && tab != null && !tab.isHome) runtime.webRegistry.getExisting(tab.id) else null
+        if (wv != null) {
+            wv.evaluateJavascript("(function(){return (document.body&&document.body.innerText)||'';})()") { raw ->
+                val pageText = AiSelectionWebView.decodeJsString(raw).take(12_000)
+                launchAiStream(text, tab?.title.orEmpty(), tab?.url.orEmpty(), pageText)
+            }
+        } else {
+            launchAiStream(text, "", "", "")
+        }
+    }
+
+    private fun launchAiStream(userText: String, pageTitle: String, pageUrl: String, pageBody: String) {
+        aiStreamJob?.cancel()
+        val provider = aiSettings.value.activeProvider
+        val contextPrefix = if (pageBody.isNotBlank()) {
+            "【当前网页上下文】\n标题：$pageTitle\n链接：$pageUrl\n正文摘录：\n$pageBody\n\n【用户请求】\n"
+        } else ""
+
+        val currentMessages = _uiState.value.aiSheet.messages.toMutableList()
+        currentMessages.add(AiChatMessage("user", userText))
+        val requestMessages = buildList {
+            add(AiChatMessage("system", AiChatClient.SYSTEM_PROMPT))
+            addAll(currentMessages.dropLast(1))
+            add(AiChatMessage("user", contextPrefix + userText))
+        }
+        currentMessages.add(AiChatMessage("assistant", ""))
+
+        _uiState.update {
+            it.copy(
+                aiSheet = it.aiSheet.copy(
+                    messages = currentMessages,
+                    isStreaming = true,
+                    errorMessage = null
+                )
+            )
+        }
+
+        aiStreamJob = viewModelScope.launch {
+            val acc = StringBuilder()
+            runtime.aiClient.streamChat(provider, requestMessages).collect { ev ->
+                when (ev) {
+                    is AiStreamEvent.Delta -> {
+                        acc.append(ev.text)
+                        _uiState.update { st ->
+                            val updated = st.aiSheet.messages.toMutableList()
+                            if (updated.isNotEmpty()) {
+                                updated[updated.lastIndex] = AiChatMessage("assistant", acc.toString())
+                            }
+                            st.copy(aiSheet = st.aiSheet.copy(messages = updated))
+                        }
+                    }
+                    is AiStreamEvent.Done -> {
+                        _uiState.update { it.copy(aiSheet = it.aiSheet.copy(isStreaming = false)) }
+                    }
+                    is AiStreamEvent.Error -> {
+                        _uiState.update {
+                            it.copy(aiSheet = it.aiSheet.copy(isStreaming = false, errorMessage = ev.message))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runSpeedReadOnActivePage() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        if (!aiSettings.value.isConfigured) {
+            _uiState.update { it.copy(aiSheet = it.aiSheet.copy(errorMessage = "请先配置 AI 服务商后再使用速读")) }
+            return
+        }
+        _uiState.update { it.copy(aiSheet = it.aiSheet.copy(speedReadLoading = true, errorMessage = null)) }
+        wv.evaluateJavascript("(function(){return (document.body&&document.body.innerText)||'';})()") { raw ->
+            val text = AiSelectionWebView.decodeJsString(raw).take(12_000)
+            viewModelScope.launch {
+                val res = runtime.aiClient.completeOnce(
+                    aiSettings.value.activeProvider,
+                    AiChatClient.SPEED_READ_PROMPT,
+                    "标题：${tab.title}\n网址：${tab.url}\n正文：\n$text"
+                )
+                res.onSuccess { reply ->
+                    val parsed = runtime.aiClient.parseSpeedReadJson(reply)
+                    _uiState.update { it.copy(aiSheet = it.aiSheet.copy(speedReadLoading = false, speedRead = parsed)) }
+                }.onFailure { err ->
+                    _uiState.update { it.copy(aiSheet = it.aiSheet.copy(speedReadLoading = false, errorMessage = err.message)) }
+                }
+            }
+        }
+    }
+
+    fun aiGroupCurrentTabs() {
+        val spaceId = spacesState.value.activeSpaceId
+        val tabs = allSpaceTabs[spaceId].orEmpty().filter { !it.isHome }
+        if (tabs.size < 3) {
+            showBanner("至少需要 3 个网页标签才能使用 AI 分组")
+            return
+        }
+        if (!aiSettings.value.isConfigured) {
+            showBanner("请先在设置中启用并配置 AI")
+            return
+        }
+        viewModelScope.launch {
+            val prompt = tabs.joinToString("\n") { "${it.id} | ${it.title} | ${it.url}" }
+            val sys = "将下列标签页按主题分为 2-4 个简短中文分组，每行输出格式为 `标签ID=分组名`，不要其他文字。"
+            val res = runtime.aiClient.completeOnce(aiSettings.value.activeProvider, sys, prompt)
+            res.onSuccess { output ->
+                output.lines().forEach { line ->
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        val id = parts[0].trim()
+                        val grp = parts[1].trim()
+                        if (grp.isNotEmpty()) updateTab(id) { it.copy(groupName = grp) }
+                    }
+                }
+                persistCurrentSpaceTabs()
+                showBanner("AI 已完成标签分组")
+            }.onFailure {
+                showBanner("AI 分组失败：${it.message}")
+            }
+        }
+    }
+
+    fun aiOrganizeBookmarks() {
+        val items = bookmarks.value.filter { !it.isFolder && it.parentId == BookmarkEntity.ROOT_ID }
+        if (items.isEmpty()) {
+            showBanner("根目录暂无待整理的书签")
+            return
+        }
+        if (!aiSettings.value.isConfigured) {
+            showBanner("请先在设置中启用并配置 AI")
+            return
+        }
+        viewModelScope.launch {
+            val prompt = items.take(40).joinToString("\n") { "${it.id} | ${it.title} | ${it.url}" }
+            val sys = "将下列书签归类为简短中文文件夹名，每行输出 `书签ID=文件夹名`，不要多余解释。"
+            val res = runtime.aiClient.completeOnce(aiSettings.value.activeProvider, sys, prompt)
+            res.onSuccess { out ->
+                val folderCache = HashMap<String, String>()
+                bookmarks.value.filter { it.isFolder }.forEach { folderCache[it.title] = it.id }
+                out.lines().forEach { line ->
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        val bmId = parts[0].trim()
+                        val folderName = parts[1].trim()
+                        if (folderName.isNotEmpty()) {
+                            val folderId = folderCache.getOrPut(folderName) {
+                                runtime.bookmarkRepo.createFolder(folderName).id
+                            }
+                            runtime.bookmarkRepo.moveBookmark(bmId, folderId)
+                        }
+                    }
+                }
+                markSyncPendingIfEnabled()
+                showBanner("AI 已完成书签归类整理")
+            }.onFailure {
+                showBanner("AI 整理失败：${it.message}")
+            }
+        }
+    }
+
+    fun importBookmarksFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val html = runCatching {
+                getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+            }.getOrNull().orEmpty()
+            val existingUrls = runtime.bookmarkRepo.getAllActive().map { it.url }.toSet()
+            val parsed = NetscapeBookmarksCodec.decode(html, existingUrls)
+            runtime.bookmarkRepo.importBookmarks(parsed)
+            withContext(Dispatchers.Main) {
+                if (parsed.isNotEmpty()) markSyncPendingIfEnabled()
+                showBanner("已导入 ${parsed.size} 条新书签")
+            }
+        }
+    }
+
+    fun exportBookmarksToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val html = NetscapeBookmarksCodec.encode(runtime.bookmarkRepo.getAllActive())
+            val ok = runCatching {
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(html.toByteArray(Charsets.UTF_8))
+                }
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                showBanner(if (ok) "书签导出成功" else "导出失败")
+            }
+        }
+    }
+
+    fun clearBrowsingData(
+        clearHistory: Boolean,
+        clearCache: Boolean,
+        clearCookies: Boolean,
+        clearPermissions: Boolean,
+        clearArchives: Boolean
+    ) {
+        viewModelScope.launch {
+            if (clearHistory) runtime.historyRepo.clearAllHistory()
+            if (clearPermissions) runtime.siteConfigRepo.clearAllPermissions()
+            if (clearArchives) runtime.bookmarkRepo.clearArchives()
+            withContext(Dispatchers.Main) {
+                runtime.webRegistry.clearBrowsingData(clearCache, clearCookies)
+            }
+            showBanner("已清理所选浏览数据")
+        }
+    }
+
+    // --- WebEventListener callbacks ---
+
+    override fun onPageStarted(tabId: String, url: String) {
+        updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10, error = null) }
+        if (tabId == _uiState.value.activeTabId && !_uiState.value.isAddressEditing) {
+            _uiState.update { it.copy(addressInput = url, blockedOnPageCount = 0) }
+        }
+        refreshBookmarkFlag(url)
+    }
+
+    override fun onPageFinished(tabId: String, url: String, title: String) {
+        updateTab(tabId) {
+            it.copy(
+                url = url,
+                title = title.ifBlank { it.title },
+                isLoading = false,
+                progress = 100
+            )
+        }
+        val tab = findTab(tabId)
+        if (tab != null && !tab.isIncognito) {
+            viewModelScope.launch { runtime.historyRepo.recordVisit(tab.spaceId, url, title) }
+            persistCurrentSpaceTabs()
+        }
+    }
+
+    override fun onProgressChanged(tabId: String, progress: Int) {
+        updateTab(tabId) { it.copy(progress = progress, isLoading = progress < 100) }
+    }
+
+    override fun onTitleChanged(tabId: String, title: String) {
+        updateTab(tabId) { it.copy(title = title) }
+    }
+
+    override fun onFaviconReceived(tabId: String, icon: Bitmap?) {
+        if (icon != null) updateTab(tabId) { it.copy(favicon = icon) }
+    }
+
+    override fun onNavigationStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean, url: String) {
+        updateTab(tabId) { it.copy(canGoBack = canGoBack, canGoForward = canGoForward) }
+    }
+
+    override fun onPageError(tabId: String, error: PageErrorInfo) {
+        updateTab(tabId) { it.copy(isLoading = false, error = error) }
+    }
+
+    override fun onAdBlocked(tabId: String) {
+        if (tabId == _uiState.value.activeTabId) {
+            _uiState.update { it.copy(blockedOnPageCount = it.blockedOnPageCount + 1) }
+        }
+        viewModelScope.launch { runtime.adBlockRepo.recordBlockedHit() }
+    }
+
+    override fun onPopupBlocked(tabId: String) {
+        showBanner("已拦截可疑弹窗")
+    }
+
+    override fun onJsDialog(request: JsDialogRequest) {
+        _uiState.update { it.copy(jsDialog = request) }
+    }
+
+    fun dismissJsDialog() {
+        _uiState.update { it.copy(jsDialog = null) }
+    }
+
+    override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
+        _uiState.value.fullscreenCallback?.onCustomViewHidden()
+        _uiState.update { it.copy(fullscreenView = view, fullscreenCallback = callback) }
+    }
+
+    override fun onHideCustomView() {
+        _uiState.value.fullscreenCallback?.onCustomViewHidden()
+        _uiState.update { it.copy(fullscreenView = null, fullscreenCallback = null) }
+    }
+
+    override fun onGeolocationPrompt(tabId: String, origin: String, callback: GeolocationPermissions.Callback) {
+        val tab = findTab(tabId)
+        val spaceId = tab?.spaceId ?: SpaceData.DEFAULT_SPACE_ID
+        val host = UrlUtils.extractHost(origin).ifBlank { origin }
+        val saved = sitePermissions.value.find { it.spaceId == spaceId && it.host == host }?.location ?: PermissionState.ASK
+        when (saved) {
+            PermissionState.ALLOW -> callback.invoke(origin, true, false)
+            PermissionState.DENY -> callback.invoke(origin, false, false)
+            PermissionState.ASK -> _uiState.update {
+                it.copy(
+                    pendingPermission = PendingWebPermission(
+                        host = host,
+                        types = listOf(SitePermissionType.LOCATION),
+                        geoOrigin = origin,
+                        geoCallback = callback
+                    )
+                )
+            }
+        }
+    }
+
+    override fun onWebPermissionRequest(tabId: String, request: PermissionRequest) {
+        val mapped = request.resources.mapNotNull { res ->
+            when (res) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> SitePermissionType.CAMERA
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> SitePermissionType.MICROPHONE
+                else -> null
+            }
+        }
+        if (mapped.isEmpty()) {
+            request.deny()
+            return
+        }
+        val host = UrlUtils.extractHost(request.origin?.toString()).ifBlank { "unknown" }
+        _uiState.update {
+            it.copy(
+                pendingPermission = PendingWebPermission(
+                    host = host,
+                    types = mapped,
+                    webRequest = request
+                )
+            )
+        }
+    }
+
+    fun resolvePendingPermission(allow: Boolean, remember: Boolean) {
+        val pending = _uiState.value.pendingPermission ?: return
+        _uiState.update { it.copy(pendingPermission = null) }
+        val spaceId = spacesState.value.activeSpaceId
+        if (remember) {
+            val state = if (allow) PermissionState.ALLOW else PermissionState.DENY
+            viewModelScope.launch {
+                pending.types.forEach { t ->
+                    runtime.siteConfigRepo.setPermission(spaceId, pending.host, t, state)
+                }
+            }
+        }
+        pending.geoCallback?.invoke(pending.geoOrigin, allow, false)
+        pending.webRequest?.let { req ->
+            if (allow) req.grant(req.resources) else req.deny()
+        }
+    }
+
+    override fun onFileChooser(callback: ValueCallback<Array<Uri>>, acceptTypes: Array<String>, multiple: Boolean) {
+        _uiState.update { it.copy(pendingFileChooser = PendingFileChooser(callback, acceptTypes, multiple)) }
+    }
+
+    fun deliverFileChooserResult(uris: Array<Uri>?) {
+        val pending = _uiState.value.pendingFileChooser ?: return
+        _uiState.update { it.copy(pendingFileChooser = null) }
+        pending.callback.onReceiveValue(uris)
+    }
+
+    override fun onDownloadRequested(url: String, userAgent: String, contentDisposition: String, mimeType: String) {
+        val suggested = runCatching { URLUtil.guessFileName(url, contentDisposition, mimeType) }
+            .getOrDefault("download")
+            .ifBlank { "download" }
+        _uiState.update {
+            it.copy(
+                pendingDownload = PendingDownloadRequest(
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimeType,
+                    suggestedFileName = suggested
+                )
+            )
+        }
+    }
+
+    fun dismissPendingDownload() {
+        _uiState.update { it.copy(pendingDownload = null) }
+    }
+
+    fun confirmPendingDownload(customFileName: String) {
+        val pending = _uiState.value.pendingDownload ?: return
+        _uiState.update { it.copy(pendingDownload = null) }
+        val enqueued = PageCaptureService.enqueueSystemDownload(
+            context = getApplication(),
+            url = pending.url,
+            userAgent = pending.userAgent,
+            contentDisposition = pending.contentDisposition,
+            mimeType = pending.mimeType,
+            overrideFileName = customFileName
+        )
+        if (enqueued != null) {
+            viewModelScope.launch {
+                runtime.downloadRepo.addRecord(enqueued.first, pending.url, enqueued.second, pending.mimeType)
+            }
+            showBanner("开始下载：${enqueued.second}")
+        } else {
+            showBanner("无法启动下载任务")
+        }
+    }
+
+    fun retryDownload(record: DownloadRecordEntity) {
+        val enqueued = PageCaptureService.enqueueSystemDownload(
+            context = getApplication(),
+            url = record.url,
+            userAgent = "",
+            contentDisposition = "",
+            mimeType = record.mimeType,
+            overrideFileName = record.fileName
+        )
+        if (enqueued != null) {
+            viewModelScope.launch {
+                runtime.downloadRepo.deleteRecord(record.systemDownloadId)
+                runtime.downloadRepo.addRecord(enqueued.first, record.url, enqueued.second, record.mimeType)
+            }
+            showBanner("已重新加入下载：${enqueued.second}")
+        } else {
+            showBanner("重试下载失败")
+        }
+    }
+
+    override fun onOpenNewTabRequested(url: String, inBackground: Boolean) {
+        val incognito = _uiState.value.activeTab?.isIncognito ?: false
+        createNewTab(url, incognito = incognito, select = !inBackground)
+    }
+
+    override fun onSelectionAction(action: SelectionAction, selectedText: String) {
+        val clipped = selectedText.take(4000)
+        when (action) {
+            SelectionAction.ASK_AI -> openAiSheet("请解释或解答以下选中内容：\n$clipped")
+            SelectionAction.AI_TRANSLATE -> openAiSheet("请将以下文字翻译为中文（若原文已是中文则译为英文）：\n$clipped")
+            SelectionAction.WEB_TRANSLATE -> {
+                val url = TranslationUrls.buildTextTranslationUrl(translationSettings.value.activeProvider, clipped)
+                createNewTab(url, incognito = _uiState.value.activeTab?.isIncognito ?: false)
+            }
+            SelectionAction.SEARCH -> {
+                val url = UrlUtils.buildSearchUrl(clipped, activeSearchUrlTemplate())
+                createNewTab(url, incognito = _uiState.value.activeTab?.isIncognito ?: false)
+            }
+            SelectionAction.SHARE -> shareUrl(getApplication(), clipped)
+        }
+    }
+
+    override fun onLongPressHit(type: Int, extra: String) {
+        _uiState.update { it.copy(longPressTarget = LongPressTarget(type, extra)) }
+    }
+
+    fun dismissLongPress() {
+        _uiState.update { it.copy(longPressTarget = null) }
+    }
+
+    override fun onVideoDetected(tabId: String, hasVideo: Boolean) {
+        updateTab(tabId) { it.copy(hasVideo = hasVideo) }
+    }
+
+    override fun onRendererCrashed(tabId: String, didCrash: Boolean) {
+        if (!didCrash) {
+            // System reclaimed background renderer (OOM): silently restore active tab if visible
+            updateTab(tabId) { it.copy(isLoading = false) }
+            val tab = findTab(tabId)
+            if (tab != null && !tab.isHome && tab.url.isNotBlank() && tab.id == _uiState.value.activeTabId) {
+                loadUrlInTab(tabId, tab.url)
+            }
+        } else {
+            updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    error = PageErrorInfo(it.url, "渲染进程异常终止，点击重新加载恢复")
+                )
+            }
+        }
+    }
+
+    fun showBanner(message: String) {
+        _uiState.update { it.copy(statusBannerMessage = message) }
+    }
+
+    fun clearBanner() {
+        _uiState.update { it.copy(statusBannerMessage = null) }
+    }
+
+    private fun refreshBookmarkFlag(url: String) {
+        if (url.isBlank()) {
+            _uiState.update { it.copy(isActiveBookmarked = false) }
+            return
+        }
+        viewModelScope.launch {
+            val saved = runtime.bookmarkRepo.isBookmarked(url)
+            _uiState.update { it.copy(isActiveBookmarked = saved) }
+        }
+    }
+
+    private fun findTab(tabId: String): BrowserTab? {
+        val spaceId = spacesState.value.activeSpaceId
+        return allSpaceTabs[spaceId]?.find { it.id == tabId }
+    }
+
+    private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        for ((spaceId, list) in allSpaceTabs) {
+            val idx = list.indexOfFirst { it.id == tabId }
+            if (idx >= 0) {
+                list[idx] = transform(list[idx])
+                if (spaceId == spacesState.value.activeSpaceId) {
+                    val activeId = activeTabPerSpace[spaceId]
+                    val active = list.find { it.id == activeId }
+                    _uiState.update {
+                        it.copy(
+                            tabs = list.toList(),
+                            addressInput = if (it.isAddressEditing) it.addressInput else (if (active?.isHome == true) "" else active?.url.orEmpty())
+                        )
+                    }
+                }
+                break
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        tts?.shutdown()
+    }
+}

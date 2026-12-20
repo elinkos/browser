@@ -1,0 +1,6 @@
+{
+  "name": "思页浏览器",
+  "description": "本地优先的轻量隐私浏览器：多空间身份隔离、ABP广告过滤、用户脚本、阅读模式、BYOK AI助手与WebDAV/Personal Server同步。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

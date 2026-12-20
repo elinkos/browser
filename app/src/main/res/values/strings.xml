@@ -1,0 +1,142 @@
+<resources>
+    <string name="app_name">思页浏览器</string>
+    <string name="app_slogan">悦于思 · 阅于页</string>
+    <string name="app_website">https://browser.csci.cc</string>
+    <string name="brand_mark">思</string>
+
+    <!-- Navigation & Shell -->
+    <string name="nav_back">返回</string>
+    <string name="nav_forward">前进</string>
+    <string name="nav_home">主页</string>
+    <string name="nav_refresh">刷新</string>
+    <string name="nav_stop">停止</string>
+    <string name="nav_tabs">标签页</string>
+    <string name="nav_menu">菜单</string>
+    <string name="address_bar_hint">搜索或输入网址</string>
+    <string name="home_search_hint">搜索网页、书签或直接问 AI</string>
+    <string name="clipboard_open">打开剪贴板链接</string>
+    <string name="clipboard_dismiss">忽略</string>
+    <string name="ask_ai_prefix">问 AI：</string>
+
+    <!-- Home -->
+    <string name="home_shortcuts">快捷访问</string>
+    <string name="home_add_shortcut">添加快捷方式</string>
+    <string name="home_incognito_title">无痕浏览模式</string>
+    <string name="home_incognito_desc">当前页面不会保存历史记录、搜索记录或本地会话状态。</string>
+    <string name="home_space_badge">当前空间：%1$s</string>
+
+    <!-- Menu Tiles -->
+    <string name="menu_new_tab">新建标签</string>
+    <string name="menu_new_incognito">无痕标签</string>
+    <string name="menu_bookmarks">书签</string>
+    <string name="menu_history">历史记录</string>
+    <string name="menu_downloads">下载</string>
+    <string name="menu_reading_list">阅读列表</string>
+    <string name="menu_spaces">浏览空间</string>
+    <string name="menu_adblock">内容过滤</string>
+    <string name="menu_userscripts">用户脚本</string>
+    <string name="menu_ai_assistant">AI 助手</string>
+    <string name="menu_reader_mode">阅读模式</string>
+    <string name="menu_find_in_page">页内查找</string>
+    <string name="menu_translate_page">翻译网页</string>
+    <string name="menu_desktop_mode">桌面网站</string>
+    <string name="menu_save_offline">离线保存</string>
+    <string name="menu_screenshot">网页截图</string>
+    <string name="menu_print">打印</string>
+    <string name="menu_view_source">网页源码</string>
+    <string name="menu_pin_shortcut">固定到桌面</string>
+    <string name="menu_share">纯净分享</string>
+    <string name="menu_video_speed">视频倍速</string>
+    <string name="menu_site_settings">站点设置</string>
+    <string name="menu_settings">设置</string>
+    <string name="menu_add_bookmark">加入书签</string>
+    <string name="menu_remove_bookmark">移除书签</string>
+    <string name="menu_save_reading_list">稍后阅读</string>
+
+    <!-- Tabs -->
+    <string name="tabs_title">标签页 (%1$d)</string>
+    <string name="tabs_search_hint">搜索打开的标签页</string>
+    <string name="tabs_ai_group">AI 分组</string>
+    <string name="tabs_ungroup">取消分组</string>
+    <string name="tabs_close_all">关闭全部</string>
+    <string name="tabs_recently_closed">最近关闭</string>
+    <string name="tabs_restore">恢复</string>
+    <string name="tabs_new_tab">新建</string>
+    <string name="tabs_new_incognito">无痕</string>
+    <string name="tabs_pinned">已固定</string>
+
+    <!-- Spaces -->
+    <string name="spaces_title">浏览空间</string>
+    <string name="spaces_default_name">默认空间</string>
+    <string name="spaces_create">新建空间</string>
+    <string name="spaces_limit_hint">最多支持 8 个独立空间</string>
+    <string name="spaces_network_notice">提示：空间隔离本地 WebView Profile、历史、脚本与模拟设备指纹，但不代理网络或隐藏出口 IP。</string>
+    <string name="spaces_multi_profile_unsupported">当前系统 WebView 不支持 Multi-Profile，空间隔离仅作用于历史与脚本。</string>
+
+    <!-- Bookmarks & History & Reading List & Downloads -->
+    <string name="bookmarks_title">书签</string>
+    <string name="bookmarks_import">导入 HTML</string>
+    <string name="bookmarks_export">导出 HTML</string>
+    <string name="bookmarks_ai_organize">AI 整理</string>
+    <string name="bookmarks_search_hint">搜索书签与全文归档</string>
+    <string name="bookmarks_empty">暂无书签，浏览网页时点击星标即可收藏并归档正文。</string>
+    <string name="history_title">历史记录</string>
+    <string name="history_clear">清空历史</string>
+    <string name="history_empty">当前空间暂无浏览历史。</string>
+    <string name="downloads_title">下载管理</string>
+    <string name="downloads_empty">暂无下载任务。</string>
+    <string name="reading_list_title">阅读列表</string>
+    <string name="reading_list_empty">暂无离线文章，在网页菜单选择「稍后阅读」即可保存离线快照。</string>
+
+    <!-- Settings -->
+    <string name="settings_title">设置</string>
+    <string name="settings_tab_general">常规</string>
+    <string name="settings_tab_privacy">隐私</string>
+    <string name="settings_tab_about">关于</string>
+    <string name="settings_search_engine">搜索引擎</string>
+    <string name="settings_theme_mode">外观模式</string>
+    <string name="settings_theme_accent">主题强调色</string>
+    <string name="settings_translation_service">网页翻译服务</string>
+    <string name="settings_bottom_address_bar">地址栏置底</string>
+    <string name="settings_default_browser">设为默认浏览器</string>
+    <string name="settings_custom_homepage">自定义主页</string>
+    <string name="settings_force_dark">强制深色网页</string>
+    <string name="settings_autoplay">允许视频自动播放</string>
+    <string name="settings_fullscreen_orientation">全屏视频方向</string>
+    <string name="settings_page_zoom">页面缩放</string>
+    <string name="settings_edge_gestures">边缘滑动前进/后退</string>
+    <string name="settings_low_memory">低内存模式</string>
+    <string name="settings_block_third_party_cookies">拦截第三方 Cookie</string>
+    <string name="settings_clear_cookies_incognito">关闭无痕时清理 Cookie</string>
+    <string name="settings_https_only">仅 HTTPS 模式</string>
+    <string name="settings_safe_browsing">安全浏览保护</string>
+    <string name="settings_strip_tracking">纯净链接分享（剥离追踪参数）</string>
+    <string name="settings_clear_cache_exit">退出时清除缓存</string>
+    <string name="settings_clear_data">清除浏览数据</string>
+    <string name="settings_export_crash_logs">导出崩溃日志</string>
+    <string name="settings_sync">云端与自建同步</string>
+    <string name="settings_ai">AI 助手配置</string>
+    <string name="settings_adblock">广告与内容过滤</string>
+    <string name="settings_permissions">站点权限管理</string>
+    <string name="settings_userscripts">用户脚本管理</string>
+
+    <!-- Security / SSL / Errors -->
+    <string name="ssl_error_title">连接存在安全风险</string>
+    <string name="ssl_error_desc">网站 %1$s 的安全证书无效或不受信任（%2$s）。为保护您的隐私与数据安全，思页浏览器已拦截此连接。</string>
+    <string name="ssl_error_go_back">返回安全页面</string>
+    <string name="https_only_title">该网站暂不支持 HTTPS</string>
+    <string name="https_only_continue_http">仍以 HTTP 访问</string>
+    <string name="error_page_title">无法加载此页面</string>
+    <string name="error_retry">重新加载</string>
+    <string name="error_search_instead">在搜索引擎中查找</string>
+
+    <!-- Common Actions -->
+    <string name="action_confirm">确定</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_save">保存</string>
+    <string name="action_delete">删除</string>
+    <string name="action_close">关闭</string>
+    <string name="action_copy">复制</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_apply">应用</string>
+</resources>

@@ -1,0 +1,142 @@
+<resources>
+    <string name="app_name">CSCI Browser</string>
+    <string name="app_slogan">Think with delight · Read with ease</string>
+    <string name="app_website">https://browser.csci.cc</string>
+    <string name="brand_mark">思</string>
+
+    <!-- Navigation & Shell -->
+    <string name="nav_back">Back</string>
+    <string name="nav_forward">Forward</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_refresh">Refresh</string>
+    <string name="nav_stop">Stop</string>
+    <string name="nav_tabs">Tabs</string>
+    <string name="nav_menu">Menu</string>
+    <string name="address_bar_hint">Search or enter URL</string>
+    <string name="home_search_hint">Search web, bookmarks, or ask AI</string>
+    <string name="clipboard_open">Open copied link</string>
+    <string name="clipboard_dismiss">Dismiss</string>
+    <string name="ask_ai_prefix">Ask AI: </string>
+
+    <!-- Home -->
+    <string name="home_shortcuts">Quick Access</string>
+    <string name="home_add_shortcut">Add Shortcut</string>
+    <string name="home_incognito_title">Incognito Mode</string>
+    <string name="home_incognito_desc">Pages visited here are not saved to history, search suggestions, or session storage.</string>
+    <string name="home_space_badge">Space: %1$s</string>
+
+    <!-- Menu Tiles -->
+    <string name="menu_new_tab">New Tab</string>
+    <string name="menu_new_incognito">Incognito</string>
+    <string name="menu_bookmarks">Bookmarks</string>
+    <string name="menu_history">History</string>
+    <string name="menu_downloads">Downloads</string>
+    <string name="menu_reading_list">Reading List</string>
+    <string name="menu_spaces">Spaces</string>
+    <string name="menu_adblock">Content Filter</string>
+    <string name="menu_userscripts">Userscripts</string>
+    <string name="menu_ai_assistant">AI Assistant</string>
+    <string name="menu_reader_mode">Reader Mode</string>
+    <string name="menu_find_in_page">Find in Page</string>
+    <string name="menu_translate_page">Translate</string>
+    <string name="menu_desktop_mode">Desktop Site</string>
+    <string name="menu_save_offline">Save Offline</string>
+    <string name="menu_screenshot">Screenshot</string>
+    <string name="menu_print">Print</string>
+    <string name="menu_view_source">View Source</string>
+    <string name="menu_pin_shortcut">Add to Home</string>
+    <string name="menu_share">Clean Share</string>
+    <string name="menu_video_speed">Video Speed</string>
+    <string name="menu_site_settings">Site Settings</string>
+    <string name="menu_settings">Settings</string>
+    <string name="menu_add_bookmark">Bookmark</string>
+    <string name="menu_remove_bookmark">Bookmarked</string>
+    <string name="menu_save_reading_list">Read Later</string>
+
+    <!-- Tabs -->
+    <string name="tabs_title">Tabs (%1$d)</string>
+    <string name="tabs_search_hint">Search open tabs</string>
+    <string name="tabs_ai_group">AI Group</string>
+    <string name="tabs_ungroup">Ungroup</string>
+    <string name="tabs_close_all">Close All</string>
+    <string name="tabs_recently_closed">Recently Closed</string>
+    <string name="tabs_restore">Restore</string>
+    <string name="tabs_new_tab">New Tab</string>
+    <string name="tabs_new_incognito">Incognito</string>
+    <string name="tabs_pinned">Pinned</string>
+
+    <!-- Spaces -->
+    <string name="spaces_title">Browsing Spaces</string>
+    <string name="spaces_default_name">Default Space</string>
+    <string name="spaces_create">Create Space</string>
+    <string name="spaces_limit_hint">Up to 8 isolated spaces supported</string>
+    <string name="spaces_network_notice">Note: Spaces isolate WebView profiles, history, userscripts, and device fingerprints locally, without proxying traffic or masking your IP.</string>
+    <string name="spaces_multi_profile_unsupported">System WebView Multi-Profile is unavailable; isolation applies to history and userscripts.</string>
+
+    <!-- Bookmarks & History & Reading List & Downloads -->
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="bookmarks_import">Import HTML</string>
+    <string name="bookmarks_export">Export HTML</string>
+    <string name="bookmarks_ai_organize">AI Organize</string>
+    <string name="bookmarks_search_hint">Search bookmarks and archived text</string>
+    <string name="bookmarks_empty">No bookmarks yet. Tap star on any page to save and archive its content.</string>
+    <string name="history_title">History</string>
+    <string name="history_clear">Clear History</string>
+    <string name="history_empty">No browsing history in this space.</string>
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_empty">No download tasks.</string>
+    <string name="reading_list_title">Reading List</string>
+    <string name="reading_list_empty">No saved offline articles. Choose Read Later from the page menu.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_tab_general">General</string>
+    <string name="settings_tab_privacy">Privacy</string>
+    <string name="settings_tab_about">About</string>
+    <string name="settings_search_engine">Search Engine</string>
+    <string name="settings_theme_mode">Appearance</string>
+    <string name="settings_theme_accent">Theme Accent</string>
+    <string name="settings_translation_service">Translation Service</string>
+    <string name="settings_bottom_address_bar">Bottom Address Bar</string>
+    <string name="settings_default_browser">Set as Default Browser</string>
+    <string name="settings_custom_homepage">Custom Homepage</string>
+    <string name="settings_force_dark">Force Dark Web Pages</string>
+    <string name="settings_autoplay">Allow Media Autoplay</string>
+    <string name="settings_fullscreen_orientation">Fullscreen Video Orientation</string>
+    <string name="settings_page_zoom">Page Zoom</string>
+    <string name="settings_edge_gestures">Edge Swipe Back/Forward</string>
+    <string name="settings_low_memory">Low Memory Mode</string>
+    <string name="settings_block_third_party_cookies">Block Third-Party Cookies</string>
+    <string name="settings_clear_cookies_incognito">Clear Cookies on Incognito Exit</string>
+    <string name="settings_https_only">HTTPS-Only Mode</string>
+    <string name="settings_safe_browsing">Safe Browsing Protection</string>
+    <string name="settings_strip_tracking">Clean Share (Strip Tracking Params)</string>
+    <string name="settings_clear_cache_exit">Clear Cache on Exit</string>
+    <string name="settings_clear_data">Clear Browsing Data</string>
+    <string name="settings_export_crash_logs">Export Crash Logs</string>
+    <string name="settings_sync">Sync (WebDAV &amp; Personal Server)</string>
+    <string name="settings_ai">AI Assistant</string>
+    <string name="settings_adblock">Ad &amp; Content Filtering</string>
+    <string name="settings_permissions">Site Permissions</string>
+    <string name="settings_userscripts">Userscripts</string>
+
+    <!-- Security / SSL / Errors -->
+    <string name="ssl_error_title">Your connection is not private</string>
+    <string name="ssl_error_desc">The security certificate for %1$s is invalid or untrusted (%2$s). CSCI Browser blocked this connection to protect your data.</string>
+    <string name="ssl_error_go_back">Back to Safety</string>
+    <string name="https_only_title">HTTPS Unavailable</string>
+    <string name="https_only_continue_http">Continue to HTTP</string>
+    <string name="error_page_title">Unable to load page</string>
+    <string name="error_retry">Reload</string>
+    <string name="error_search_instead">Search this address</string>
+
+    <!-- Common Actions -->
+    <string name="action_confirm">Confirm</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_close">Close</string>
+    <string name="action_copy">Copy</string>
+    <string name="action_edit">Edit</string>
+    <string name="action_apply">Apply</string>
+</resources>
