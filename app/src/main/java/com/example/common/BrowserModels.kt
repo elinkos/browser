@@ -113,6 +113,16 @@ enum class FullscreenOrientation(val id: String) {
     }
 }
 
+enum class ExternalAppLaunchMode(val id: String, val labelZh: String) {
+    ASK("ask", "每次询问"),
+    ALLOW("allow", "始终允许"),
+    BLOCK("block", "始终拦截");
+
+    companion object {
+        fun fromId(id: String?): ExternalAppLaunchMode = entries.find { it.id == id } ?: ASK
+    }
+}
+
 enum class GlobalUserAgentMode(val id: String) {
     DEFAULT("default"),
     DESKTOP("desktop"),

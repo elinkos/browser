@@ -531,6 +531,37 @@ fun BrowserShellScreen(
         WebPermissionDialog(pending = pending, onDecision = viewModel::resolvePendingPermission)
     }
 
+    ui.pendingExternalApp?.let { pending ->
+        var rememberChoice by remember(pending) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { viewModel.resolveExternalAppLaunch(allow = false, rememberSession = false) },
+            title = { Text("是否打开外部应用？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "当前网页请求跳转到「${pending.appLabel}」（${pending.scheme}://）。\n你可以留在网页继续播放/浏览，或前往应用打开。",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    com.example.ui.components.LabeledCheckbox(
+                        label = "本次会话记住对此应用的选择",
+                        checked = rememberChoice,
+                        onCheckedChange = { rememberChoice = it }
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.resolveExternalAppLaunch(allow = false, rememberSession = rememberChoice) }) {
+                    Text("留在网页")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.resolveExternalAppLaunch(allow = true, rememberSession = rememberChoice) }) {
+                    Text("打开应用")
+                }
+            }
+        )
+    }
+
     ui.longPressTarget?.let { target ->
         LongPressMenuSheet(
             target = target,

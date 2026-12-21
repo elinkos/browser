@@ -77,6 +77,14 @@ data class PendingDownloadRequest(
     val suggestedFileName: String
 )
 
+data class PendingExternalAppRequest(
+    val tabId: String,
+    val url: String,
+    val appLabel: String,
+    val scheme: String,
+    val fallbackUrl: String?
+)
+
 data class AiSheetState(
     val visible: Boolean = false,
     val isSpeedReadTab: Boolean = false,
@@ -138,6 +146,7 @@ data class BrowserUiState(
     val pendingPermission: PendingWebPermission? = null,
     val pendingFileChooser: PendingFileChooser? = null,
     val pendingDownload: PendingDownloadRequest? = null,
+    val pendingExternalApp: PendingExternalAppRequest? = null,
     val pageSourceModalText: String? = null,
     val readerState: ReaderUiState = ReaderUiState(),
     val aiSheet: AiSheetState = AiSheetState(),

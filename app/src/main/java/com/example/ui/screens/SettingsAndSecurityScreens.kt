@@ -81,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.common.BuiltInSearchEngines
+import com.example.common.ExternalAppLaunchMode
 import com.example.common.FullscreenOrientation
 import com.example.common.GlobalUserAgentMode
 import com.example.common.PermissionState
@@ -301,6 +302,17 @@ fun SettingsScreen(
                             onClick = {
                                 val next = FullscreenOrientation.entries[(settings.fullscreenOrientation.ordinal + 1) % FullscreenOrientation.entries.size]
                                 scope.launch { viewModel.runtime.settingsRepo.update { it.copy(fullscreenOrientation = next) } }
+                            }
+                        )
+                    }
+                    if (matchesSearch("外部应用", "拉起", "跳转", "app", "intent", "scheme")) {
+                        SettingsItem(
+                            title = "网页跳转外部应用",
+                            subtitle = "点击切换：每次询问 / 始终允许 / 始终拦截",
+                            trailingText = settings.externalAppLaunchMode.labelZh,
+                            onClick = {
+                                val next = ExternalAppLaunchMode.entries[(settings.externalAppLaunchMode.ordinal + 1) % ExternalAppLaunchMode.entries.size]
+                                scope.launch { viewModel.runtime.settingsRepo.update { it.copy(externalAppLaunchMode = next) } }
                             }
                         )
                     }

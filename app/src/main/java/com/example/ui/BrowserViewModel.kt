@@ -1256,6 +1256,46 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         goBack()
     }
 
+    override fun onExternalAppLaunchRequested(
+        tabId: String,
+        url: String,
+        appLabel: String,
+        scheme: String,
+        fallbackUrl: String?
+    ) {
+        _uiState.update {
+            it.copy(
+                pendingExternalApp = PendingExternalAppRequest(
+                    tabId = tabId,
+                    url = url,
+                    appLabel = appLabel,
+                    scheme = scheme,
+                    fallbackUrl = fallbackUrl
+                )
+            )
+        }
+    }
+
+    fun resolveExternalAppLaunch(allow: Boolean, rememberSession: Boolean) {
+        val pending = _uiState.value.pendingExternalApp ?: return
+        _uiState.update { it.copy(pendingExternalApp = null) }
+        if (rememberSession) {
+            runtime.webRegistry.rememberExternalSchemeDecision(pending.scheme, allow)
+        }
+        if (allow) {
+            val launched = runtime.webRegistry.launchExternalAppIntent(pending.url, pending.fallbackUrl)
+            if (!launched) {
+                if (!pending.fallbackUrl.isNullOrBlank()) {
+                    loadUrlInTab(pending.tabId, pending.fallbackUrl)
+                } else {
+                    showBanner("无法打开应用：${pending.appLabel}")
+                }
+            }
+        } else if (!pending.fallbackUrl.isNullOrBlank()) {
+            loadUrlInTab(pending.tabId, pending.fallbackUrl)
+        }
+    }
+
     override fun onAdBlocked(tabId: String) {
         if (tabId == _uiState.value.activeTabId) {
             _uiState.update { it.copy(blockedOnPageCount = it.blockedOnPageCount + 1) }

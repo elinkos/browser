@@ -35,6 +35,7 @@ import androidx.webkit.WebViewFeature
 import androidx.webkit.WebViewRenderProcess
 import androidx.webkit.WebViewRenderProcessClient
 import com.example.common.AdBlockSettings
+import com.example.common.ExternalAppLaunchMode
 import com.example.common.GlobalUserAgentMode
 import com.example.common.SiteSettings
 import com.example.common.SpaceData
@@ -69,6 +70,7 @@ interface WebEventListener {
     fun onNavigationStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean, url: String)
     fun onPageError(tabId: String, error: PageErrorInfo)
     fun onSslErrorPrompt(tabId: String, error: PageErrorInfo, handler: SslErrorHandler)
+    fun onExternalAppLaunchRequested(tabId: String, url: String, appLabel: String, scheme: String, fallbackUrl: String?)
     fun onAdBlocked(tabId: String)
     fun onPopupBlocked(tabId: String)
     fun onJsDialog(request: JsDialogRequest)
@@ -95,12 +97,54 @@ class WebRuntimeRegistry(
     private val liveViews = LinkedHashMap<String, AiSelectionWebView>(8, 0.75f, true)
     private val tabMeta = HashMap<String, TabRuntimeMeta>()
     private val allowedSslHosts = HashSet<String>()
+    private val allowedExternalSchemes = HashSet<String>()
+    private val blockedExternalSchemes = HashSet<String>()
+    @Volatile private var currentExternalAppMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK
     private var defaultUserAgent: String = ""
 
     fun allowSslHostForSession(host: String) {
         if (host.isNotBlank()) {
             synchronized(lock) { allowedSslHosts.add(host.lowercase()) }
         }
+    }
+
+    fun rememberExternalSchemeDecision(scheme: String, allow: Boolean) {
+        val key = scheme.lowercase()
+        if (key.isBlank()) return
+        synchronized(lock) {
+            if (allow) {
+                allowedExternalSchemes.add(key)
+                blockedExternalSchemes.remove(key)
+            } else {
+                blockedExternalSchemes.add(key)
+                allowedExternalSchemes.remove(key)
+            }
+        }
+    }
+
+    fun launchExternalAppIntent(url: String, fallbackUrl: String? = null): Boolean {
+        return runCatching {
+            val intent = if (url.startsWith("intent:", ignoreCase = true)) {
+                Intent.parseUri(url, Intent.URI_INTENT_SCHEME).apply {
+                    component = null
+                    selector = null
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                }
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (intent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(intent)
+                true
+            } else if (!fallbackUrl.isNullOrBlank()) {
+                false
+            } else {
+                false
+            }
+        }.getOrDefault(false)
     }
 
     data class TabRuntimeMeta(
@@ -400,7 +444,7 @@ class WebRuntimeRegistry(
                     }
                     return false
                 }
-                handleExternalScheme(view, url)
+                handleExternalScheme(tabId, view, url, settings, listener)
                 return true
             }
 
@@ -671,6 +715,7 @@ class WebRuntimeRegistry(
         }
         val effectiveAutoplay = siteSettings?.autoplayOverride ?: settings.autoplayAllowed
         val block3p = siteSettings?.blockThirdPartyCookiesOverride ?: settings.blockThirdPartyCookies
+        currentExternalAppMode = settings.externalAppLaunchMode
 
         webView.settings.apply {
             javaScriptEnabled = effectiveJs
@@ -716,28 +761,70 @@ class WebRuntimeRegistry(
         """.trimIndent()
     }
 
-    private fun handleExternalScheme(view: WebView, url: String) {
+    private fun handleExternalScheme(
+        tabId: String,
+        view: WebView,
+        url: String,
+        settings: BrowserSettings,
+        listener: WebEventListener
+    ) {
         val lower = url.lowercase()
-        // For intent:// links, prefer loading browser_fallback_url inside the WebView instead of forcing an app jump
-        if (lower.startsWith("intent:")) {
-            runCatching {
-                val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
-                val fallback = intent.getStringExtra("browser_fallback_url")
-                if (!fallback.isNullOrBlank() && (fallback.startsWith("http://", true) || fallback.startsWith("https://", true))) {
-                    view.loadUrl(fallback)
-                }
-            }
+        // Always allow direct communication schemes to open system dialer / mail / SMS
+        if (lower.startsWith("tel:") || lower.startsWith("mailto:") || lower.startsWith("sms:")) {
+            launchExternalAppIntent(url)
             return
         }
-        // Allow only explicit communication schemes to open system apps; block video/shopping app hijacks
-        if (lower.startsWith("tel:") || lower.startsWith("mailto:") || lower.startsWith("sms:")) {
+
+        val parsedIntent = if (lower.startsWith("intent:")) {
+            runCatching { Intent.parseUri(url, Intent.URI_INTENT_SCHEME) }.getOrNull()
+        } else {
             runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                     addCategory(Intent.CATEGORY_BROWSABLE)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                if (intent.resolveActivity(context.packageManager) != null) {
-                    context.startActivity(intent)
+            }.getOrNull()
+        }
+
+        val fallbackUrl = parsedIntent?.getStringExtra("browser_fallback_url")?.takeIf {
+            it.startsWith("http://", true) || it.startsWith("https://", true)
+        }
+        val schemeKey = (parsedIntent?.scheme ?: Uri.parse(url).scheme ?: "external").lowercase()
+        val resolvedInfo = parsedIntent?.let {
+            runCatching {
+                it.component = null
+                it.selector = null
+                context.packageManager.resolveActivity(it, 0)
+            }.getOrNull()
+        }
+        val appLabel = resolvedInfo?.loadLabel(context.packageManager)?.toString()?.takeIf { it.isNotBlank() }
+            ?: schemeKey
+
+        val sessionDecision: Boolean? = synchronized(lock) {
+            when {
+                schemeKey in allowedExternalSchemes -> true
+                schemeKey in blockedExternalSchemes -> false
+                else -> null
+            }
+        }
+
+        when {
+            sessionDecision == true || currentExternalAppMode == ExternalAppLaunchMode.ALLOW -> {
+                val launched = launchExternalAppIntent(url, fallbackUrl)
+                if (!launched && fallbackUrl != null) {
+                    view.loadUrl(fallbackUrl)
+                }
+            }
+            sessionDecision == false || currentExternalAppMode == ExternalAppLaunchMode.BLOCK -> {
+                if (fallbackUrl != null) {
+                    view.loadUrl(fallbackUrl)
+                }
+            }
+            else -> {
+                // ASK mode: only prompt if an app can actually handle it; otherwise stay in-page cleanly
+                if (resolvedInfo != null) {
+                    listener.onExternalAppLaunchRequested(tabId, url, appLabel, schemeKey, fallbackUrl)
+                } else if (fallbackUrl != null) {
+                    view.loadUrl(fallbackUrl)
                 }
             }
         }

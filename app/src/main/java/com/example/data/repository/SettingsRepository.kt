@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.common.BuiltInSearchEngines
+import com.example.common.ExternalAppLaunchMode
 import com.example.common.FullscreenOrientation
 import com.example.common.GlobalUserAgentMode
 import com.example.common.SearchEngine
@@ -32,6 +33,7 @@ data class BrowserSettings(
     val forceDarkWeb: Boolean = false,
     val autoplayAllowed: Boolean = false,
     val fullscreenOrientation: FullscreenOrientation = FullscreenOrientation.LANDSCAPE,
+    val externalAppLaunchMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK,
     val pageZoomPercent: Int = 100,
     val edgeSwipeGestures: Boolean = false,
     val lowMemoryMode: Boolean = false,
@@ -67,6 +69,7 @@ class SettingsRepository(private val context: Context) {
         val FORCE_DARK_WEB = booleanPreferencesKey("force_dark_web")
         val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
+        val EXTERNAL_APP_LAUNCH_MODE = stringPreferencesKey("external_app_launch_mode")
         val PAGE_ZOOM = intPreferencesKey("page_zoom")
         val EDGE_GESTURES = booleanPreferencesKey("edge_gestures")
         val LOW_MEMORY = booleanPreferencesKey("low_memory")
@@ -102,6 +105,7 @@ class SettingsRepository(private val context: Context) {
             forceDarkWeb = prefs[Keys.FORCE_DARK_WEB] ?: false,
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: false,
             fullscreenOrientation = FullscreenOrientation.fromId(prefs[Keys.FULLSCREEN_ORIENTATION]),
+            externalAppLaunchMode = ExternalAppLaunchMode.fromId(prefs[Keys.EXTERNAL_APP_LAUNCH_MODE]),
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM] ?: 100).coerceIn(50, 200),
             edgeSwipeGestures = prefs[Keys.EDGE_GESTURES] ?: false,
             lowMemoryMode = prefs[Keys.LOW_MEMORY] ?: false,
@@ -177,6 +181,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.FORCE_DARK_WEB] = next.forceDarkWeb
             prefs[Keys.AUTOPLAY_ALLOWED] = next.autoplayAllowed
             prefs[Keys.FULLSCREEN_ORIENTATION] = next.fullscreenOrientation.id
+            prefs[Keys.EXTERNAL_APP_LAUNCH_MODE] = next.externalAppLaunchMode.id
             prefs[Keys.PAGE_ZOOM] = next.pageZoomPercent.coerceIn(50, 200)
             prefs[Keys.EDGE_GESTURES] = next.edgeSwipeGestures
             prefs[Keys.LOW_MEMORY] = next.lowMemoryMode
