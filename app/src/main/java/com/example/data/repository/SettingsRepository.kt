@@ -31,7 +31,7 @@ data class BrowserSettings(
     val bottomAddressBar: Boolean = true,
     val forceDarkWeb: Boolean = false,
     val autoplayAllowed: Boolean = false,
-    val fullscreenOrientation: FullscreenOrientation = FullscreenOrientation.SYSTEM,
+    val fullscreenOrientation: FullscreenOrientation = FullscreenOrientation.LANDSCAPE,
     val pageZoomPercent: Int = 100,
     val edgeSwipeGestures: Boolean = false,
     val lowMemoryMode: Boolean = false,

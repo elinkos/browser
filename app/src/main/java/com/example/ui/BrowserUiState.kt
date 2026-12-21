@@ -102,6 +102,21 @@ data class ClosedTabUndo(
     val eventId: Long = System.currentTimeMillis()
 )
 
+enum class TranslationMode(val labelZh: String) {
+    BILINGUAL("双语"),
+    REPLACE("译文")
+}
+
+data class TranslationUiState(
+    val active: Boolean = false,
+    val loading: Boolean = false,
+    val mode: TranslationMode = TranslationMode.BILINGUAL,
+    val doneCount: Int = 0,
+    val totalCount: Int = 0,
+    val engineLabel: String = "",
+    val errorMessage: String? = null
+)
+
 data class BrowserUiState(
     val tabs: List<BrowserTab> = emptyList(),
     val activeTabId: String = "",
@@ -117,6 +132,7 @@ data class BrowserUiState(
     val blockedOnPageCount: Int = 0,
     val fullscreenView: View? = null,
     val fullscreenCallback: WebChromeClient.CustomViewCallback? = null,
+    val forceLandscape: Boolean = false,
     val jsDialog: JsDialogRequest? = null,
     val longPressTarget: LongPressTarget? = null,
     val pendingPermission: PendingWebPermission? = null,
@@ -125,6 +141,7 @@ data class BrowserUiState(
     val pageSourceModalText: String? = null,
     val readerState: ReaderUiState = ReaderUiState(),
     val aiSheet: AiSheetState = AiSheetState(),
+    val translationState: TranslationUiState = TranslationUiState(),
     val statusBannerMessage: String? = null,
     val recentlyClosedUndoTab: ClosedTabUndo? = null
 ) {

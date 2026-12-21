@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -126,6 +127,7 @@ data class MenuTileItem(
 fun BrowserMenuSheet(
     isHome: Boolean,
     desktopMode: Boolean,
+    forceLandscape: Boolean = false,
     hasVideo: Boolean,
     videoSpeed: Float,
     isBookmarked: Boolean,
@@ -144,6 +146,7 @@ fun BrowserMenuSheet(
     onFindInPage: () -> Unit,
     onTranslate: () -> Unit,
     onToggleDesktop: () -> Unit,
+    onToggleLandscape: () -> Unit = {},
     onSaveOffline: () -> Unit,
     onSaveReadingList: () -> Unit,
     onScreenshot: () -> Unit,
@@ -171,6 +174,7 @@ fun BrowserMenuSheet(
             add(MenuTileItem("find", stringResource(R.string.menu_find_in_page), Icons.Default.FindInPage) { onDismiss(); onFindInPage() })
             add(MenuTileItem("translate", stringResource(R.string.menu_translate_page), Icons.Default.Translate) { onDismiss(); onTranslate() })
             add(MenuTileItem("desktop", stringResource(R.string.menu_desktop_mode), Icons.Default.DesktopWindows, highlighted = desktopMode) { onDismiss(); onToggleDesktop() })
+            add(MenuTileItem("landscape", if (forceLandscape) "退出横屏" else "全屏横屏", Icons.Default.ScreenRotation, highlighted = forceLandscape) { onDismiss(); onToggleLandscape() })
             add(MenuTileItem("read_later", stringResource(R.string.menu_save_reading_list), if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder) { onDismiss(); onSaveReadingList() })
             add(MenuTileItem("offline", stringResource(R.string.menu_save_offline), Icons.Default.SaveAlt) { onDismiss(); onSaveOffline() })
             add(MenuTileItem("shot", stringResource(R.string.menu_screenshot), Icons.Default.PhotoCamera) { onDismiss(); onScreenshot() })

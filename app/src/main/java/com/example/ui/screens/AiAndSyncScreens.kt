@@ -56,6 +56,7 @@ import com.example.R
 import com.example.common.AiProviderConfig
 import com.example.common.LocalSecretCipher
 import com.example.common.SyncProviderType
+import com.example.data.repository.isKeyOptional
 import com.example.ui.BrowserViewModel
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SettingsSwitchItem
@@ -112,12 +113,39 @@ fun AiSettingsScreen(
                     testTag = "ai_master_switch"
                 )
                 HorizontalDivider()
-                SectionHeader("选择服务商 (OpenAI 兼容)")
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "选择服务商 (OpenAI 兼容)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    TextButton(
+                        onClick = {
+                            editingProvider = AiProviderConfig(
+                                id = "",
+                                name = "",
+                                baseUrl = "https://",
+                                model = "",
+                                encryptedApiKey = "",
+                                builtInPreset = false
+                            )
+                        },
+                        modifier = Modifier.testTag("ai_add_provider_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("添加自定义渠道")
+                    }
+                }
             }
 
             items(aiState.providers, key = { it.id }) { p ->
                 val isSelected = p.id == aiState.activeProviderId
-                val hasKey = p.id == "ollama" || LocalSecretCipher.decrypt(p.encryptedApiKey).isNotBlank()
+                val hasKey = p.isKeyOptional() || LocalSecretCipher.decrypt(p.encryptedApiKey).isNotBlank()
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -128,14 +156,24 @@ fun AiSettingsScreen(
                     RadioButton(selected = isSelected, onClick = null)
                     Spacer(Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(p.name, style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            text = "${p.model} · ${if (hasKey) "已配置" else "未填 Key"}",
+                            text = if (p.builtInPreset) p.name else "${p.name}（自定义）",
+                            style = MaterialTheme.typography.bodyLarge
+                        )
+                        Text(
+                            text = "${p.model.ifBlank { "未填模型" }} · ${if (hasKey) "已配置" else "未填 Key"}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     TextButton(onClick = { editingProvider = p }) { Text("配置") }
+                    if (!p.builtInPreset) {
+                        IconButton(onClick = {
+                            scope.launch { viewModel.runtime.aiSettingsRepo.deleteCustomProvider(p.id) }
+                        }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete", modifier = Modifier.size(18.dp))
+                        }
+                    }
                 }
             }
 
@@ -194,32 +232,72 @@ fun AiSettingsScreen(
     }
 
     editingProvider?.let { p ->
+        val isNew = p.id.isBlank()
         var name by remember(p) { mutableStateOf(p.name) }
         var baseUrl by remember(p) { mutableStateOf(p.baseUrl) }
         var model by remember(p) { mutableStateOf(p.model) }
         var apiKey by remember(p) { mutableStateOf(LocalSecretCipher.decrypt(p.encryptedApiKey)) }
+        var formError by remember(p) { mutableStateOf<String?>(null) }
 
         AlertDialog(
             onDismissRequest = { editingProvider = null },
-            title = { Text("配置 ${p.name}") },
+            title = { Text(if (isNew) "添加自定义 AI 渠道" else "配置 ${p.name}") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true)
-                    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true)
-                    OutlinedTextField(value = model, onValueChange = { model = it }, label = { Text("Model") }, singleLine = true)
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("渠道名称") },
+                        placeholder = { Text("如：OneAPI / 中转站 / LM Studio") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it; formError = null },
+                        label = { Text("Base URL (OpenAI 兼容)") },
+                        placeholder = { Text("https://api.example.com/v1") },
+                        supportingText = { Text("自动补全 /chat/completions") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = model,
+                        onValueChange = { model = it; formError = null },
+                        label = { Text("模型名称 (Model)") },
+                        placeholder = { Text("如：gpt-4o-mini / deepseek-chat") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     OutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
-                        label = { Text("API Key (Ollama 可留空)") },
+                        label = { Text("API Key (本地服务可留空)") },
                         visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
+                    formError?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
+                    val cleanUrl = baseUrl.trim()
+                    if (!cleanUrl.startsWith("http://", true) && !cleanUrl.startsWith("https://", true)) {
+                        formError = "Base URL 需以 http:// 或 https:// 开头"
+                        return@TextButton
+                    }
+                    if (model.isBlank()) {
+                        formError = "请填写模型名称"
+                        return@TextButton
+                    }
                     scope.launch {
-                        viewModel.runtime.aiSettingsRepo.updateProvider(p.id, name, baseUrl, model, apiKey)
+                        val savedId = viewModel.runtime.aiSettingsRepo.updateProvider(p.id, name, cleanUrl, model, apiKey)
+                        if (isNew) {
+                            viewModel.runtime.aiSettingsRepo.selectProvider(savedId)
+                        }
                     }
                     editingProvider = null
                 }) { Text(stringResource(R.string.action_save)) }

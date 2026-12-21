@@ -2,6 +2,7 @@ package com.example.services.ai
 
 import com.example.common.AiProviderConfig
 import com.example.common.LocalSecretCipher
+import com.example.data.repository.isKeyOptional
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -59,7 +60,7 @@ class AiChatClient {
         messages: List<AiChatMessage>
     ): Flow<AiStreamEvent> = callbackFlow {
         val apiKey = LocalSecretCipher.decrypt(provider.encryptedApiKey)
-        if (provider.id != "ollama" && apiKey.isBlank()) {
+        if (!provider.isKeyOptional() && apiKey.isBlank()) {
             trySend(AiStreamEvent.Error("请先在 AI 设置中填写 API Key"))
             close()
             return@callbackFlow
@@ -70,7 +71,7 @@ class AiChatClient {
         }
 
         val payload = buildChatPayload(provider.model, trimmedHistory, stream = true)
-        val url = "${provider.baseUrl.trimEnd('/')}/chat/completions"
+        val url = normalizeChatCompletionsUrl(provider.baseUrl)
         val reqBuilder = Request.Builder()
             .url(url)
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -139,7 +140,7 @@ class AiChatClient {
         userPrompt: String
     ): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = LocalSecretCipher.decrypt(provider.encryptedApiKey)
-        if (provider.id != "ollama" && apiKey.isBlank()) {
+        if (!provider.isKeyOptional() && apiKey.isBlank()) {
             return@withContext Result.failure(IllegalStateException("Missing API Key"))
         }
         val messages = listOf(
@@ -148,7 +149,7 @@ class AiChatClient {
         )
         val payload = buildChatPayload(provider.model, messages, stream = false)
         val reqBuilder = Request.Builder()
-            .url("${provider.baseUrl.trimEnd('/')}/chat/completions")
+            .url(normalizeChatCompletionsUrl(provider.baseUrl))
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
         if (apiKey.isNotBlank()) {
             reqBuilder.header("Authorization", "Bearer $apiKey")
@@ -185,6 +186,15 @@ class AiChatClient {
                 keyPoints = emptyList(),
                 followUps = listOf("这篇文章的核心结论是什么？", "有哪些值得注意的细节？")
             )
+        }
+    }
+
+    private fun normalizeChatCompletionsUrl(baseUrl: String): String {
+        val clean = baseUrl.trim().trimEnd('/')
+        return if (clean.endsWith("/chat/completions", ignoreCase = true)) {
+            clean
+        } else {
+            "$clean/chat/completions"
         }
     }
 

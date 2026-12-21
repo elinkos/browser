@@ -118,6 +118,8 @@ import com.example.ui.AddressSuggestion
 import com.example.ui.BrowserTab
 import com.example.ui.BrowserViewModel
 import com.example.ui.SuggestionKind
+import com.example.ui.TranslationMode
+import com.example.ui.TranslationUiState
 import com.example.ui.components.BrowserAddressBar
 import com.example.ui.components.BrowserBottomToolBar
 import com.example.ui.theme.ThemeAccent
@@ -184,6 +186,7 @@ fun BrowserShellScreen(
     // Coordinate BackHandler across overlays, find-in-page, address bar, and WebView history
     BackHandler(
         enabled = ui.fullscreenView != null ||
+            ui.forceLandscape ||
             ui.readerState.visible ||
             ui.aiSheet.visible ||
             ui.findInPageVisible ||
@@ -192,6 +195,7 @@ fun BrowserShellScreen(
     ) {
         when {
             ui.fullscreenView != null -> viewModel.onHideCustomView()
+            ui.forceLandscape -> viewModel.exitForceLandscape()
             ui.readerState.visible -> viewModel.closeReaderMode()
             ui.aiSheet.visible -> viewModel.closeAiSheet()
             ui.findInPageVisible -> viewModel.openFindInPage(false)
@@ -322,7 +326,10 @@ fun BrowserShellScreen(
                         activeTab.error?.let { err ->
                             PageErrorOverlay(
                                 error = err,
-                                onGoBack = viewModel::goBack,
+                                onGoBack = {
+                                    if (err.isSslError) viewModel.cancelSslError(activeTab.id) else viewModel.goBack()
+                                },
+                                onProceedSsl = { viewModel.proceedSslError(activeTab.id) },
                                 onRetry = viewModel::reloadOrStop,
                                 onContinueHttp = { viewModel.continueHttpAfterHttpsOnly(err.url) },
                                 onSearchAddress = {
@@ -330,6 +337,41 @@ fun BrowserShellScreen(
                                     viewModel.loadUrlInTab(activeTab.id, searchUrl)
                                 }
                             )
+                        }
+
+                        // Floating In-Page Translation Bar
+                        if (ui.translationState.active) {
+                            InPageTranslationBar(
+                                state = ui.translationState,
+                                onSwitchMode = viewModel::switchTranslationMode,
+                                onRetry = { viewModel.translateActivePage(ui.translationState.mode) },
+                                onRestore = viewModel::restoreOriginalPage,
+                                modifier = Modifier
+                                    .align(if (settings.bottomAddressBar) Alignment.BottomCenter else Alignment.TopCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+
+                        // Floating exit-landscape chip when manual full-screen landscape is active
+                        if (ui.forceLandscape && ui.fullscreenView == null) {
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                                tonalElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(12.dp)
+                                    .clickable { viewModel.exitForceLandscape() }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("退出横屏", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
 
@@ -410,6 +452,7 @@ fun BrowserShellScreen(
         BrowserMenuSheet(
             isHome = activeTab?.isHome ?: true,
             desktopMode = activeTab?.desktopMode ?: false,
+            forceLandscape = ui.forceLandscape,
             hasVideo = activeTab?.hasVideo ?: false,
             videoSpeed = activeTab?.videoSpeed ?: 1.0f,
             isBookmarked = ui.isActiveBookmarked,
@@ -428,6 +471,7 @@ fun BrowserShellScreen(
             onFindInPage = { viewModel.openFindInPage(true) },
             onTranslate = viewModel::translateActivePage,
             onToggleDesktop = viewModel::toggleDesktopModeForActiveTab,
+            onToggleLandscape = viewModel::toggleForceLandscape,
             onSaveOffline = viewModel::saveOfflinePage,
             onSaveReadingList = viewModel::saveToReadingList,
             onScreenshot = viewModel::captureScreenshot,
@@ -814,7 +858,13 @@ private fun WebViewContainer(
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
-            factory = { ctx -> FrameLayout(ctx) },
+            factory = { ctx ->
+                FrameLayout(ctx).apply {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
+                    }
+                }
+            },
             update = { host ->
                 val targetWebView = viewModel.getOrCreateWebViewForTab(tab)
                 targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
@@ -993,9 +1043,71 @@ private fun SuggestionsOverlay(
 }
 
 @Composable
+private fun InPageTranslationBar(
+    state: TranslationUiState,
+    onSwitchMode: (TranslationMode) -> Unit,
+    onRetry: () -> Unit,
+    onRestore: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        tonalElevation = 6.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = when {
+                        state.loading && state.totalCount > 0 -> "译 ${state.doneCount}/${state.totalCount}"
+                        state.loading -> "正在翻译…"
+                        state.errorMessage != null -> "翻译失败"
+                        else -> "${state.engineLabel} · ${state.doneCount}段"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (state.errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                FilterChip(
+                    selected = state.mode == TranslationMode.BILINGUAL,
+                    onClick = { onSwitchMode(TranslationMode.BILINGUAL) },
+                    label = { Text("双语", style = MaterialTheme.typography.labelSmall) }
+                )
+                FilterChip(
+                    selected = state.mode == TranslationMode.REPLACE,
+                    onClick = { onSwitchMode(TranslationMode.REPLACE) },
+                    label = { Text("译文", style = MaterialTheme.typography.labelSmall) }
+                )
+                TextButton(onClick = onRestore, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("原文", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            state.errorMessage?.let { msg ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onRetry) { Text("重试") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PageErrorOverlay(
     error: PageErrorInfo,
     onGoBack: () -> Unit,
+    onProceedSsl: () -> Unit,
     onRetry: () -> Unit,
     onContinueHttp: () -> Unit,
     onSearchAddress: () -> Unit
@@ -1037,12 +1149,22 @@ private fun PageErrorOverlay(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(24.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (error.isSslError) {
+            if (error.isSslError) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Button(onClick = onGoBack) {
                         Text(stringResource(R.string.ssl_error_go_back))
                     }
-                } else {
+                    if (error.canProceedSsl) {
+                        OutlinedButton(onClick = onProceedSsl) {
+                            Text(stringResource(R.string.ssl_error_proceed))
+                        }
+                    }
+                }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = onRetry) {
                         Text(stringResource(R.string.error_retry))
                     }

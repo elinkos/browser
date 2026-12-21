@@ -47,7 +47,16 @@ data class AiSettingsState(
         get() = providers.find { it.id == activeProviderId } ?: providers.first()
 
     val isConfigured: Boolean
-        get() = enabled && (activeProvider.id == "ollama" || LocalSecretCipher.decrypt(activeProvider.encryptedApiKey).isNotBlank())
+        get() = enabled && (activeProvider.isKeyOptional() || LocalSecretCipher.decrypt(activeProvider.encryptedApiKey).isNotBlank())
+}
+
+fun AiProviderConfig.isKeyOptional(): Boolean {
+    if (id == "ollama") return true
+    val lower = baseUrl.lowercase()
+    return lower.contains("://127.0.0.1") ||
+        lower.contains("://localhost") ||
+        lower.contains("://192.168.") ||
+        lower.contains("://10.")
 }
 
 class AiSettingsRepository(private val context: Context) {
@@ -92,31 +101,48 @@ class AiSettingsRepository(private val context: Context) {
         baseUrl: String,
         model: String,
         plainApiKey: String
-    ) {
+    ): String {
+        var resolvedId = id
         context.aiDataStore.edit { prefs ->
             val current = decodeProviders(prefs[Keys.PROVIDERS_JSON]).toMutableList()
             val encrypted = if (plainApiKey.isBlank()) "" else LocalSecretCipher.encrypt(plainApiKey.trim())
+            val cleanBaseUrl = baseUrl.trim().trimEnd('/')
             val idx = current.indexOfFirst { it.id == id }
             if (idx >= 0) {
                 current[idx] = current[idx].copy(
                     name = name.trim().ifEmpty { current[idx].name },
-                    baseUrl = baseUrl.trim().trimEnd('/'),
+                    baseUrl = cleanBaseUrl,
                     model = model.trim(),
                     encryptedApiKey = encrypted
                 )
             } else {
+                resolvedId = id.ifBlank { "custom-${UUID.randomUUID().toString().take(8)}" }
                 current.add(
                     AiProviderConfig(
-                        id = id.ifBlank { "custom-${UUID.randomUUID().toString().take(8)}" },
-                        name = name.trim(),
-                        baseUrl = baseUrl.trim().trimEnd('/'),
+                        id = resolvedId,
+                        name = name.trim().ifEmpty { "自定义渠道" },
+                        baseUrl = cleanBaseUrl,
                         model = model.trim(),
                         encryptedApiKey = encrypted,
                         builtInPreset = false
                     )
                 )
+                prefs[Keys.ACTIVE_PROVIDER_ID] = resolvedId
             }
             prefs[Keys.PROVIDERS_JSON] = json.encodeToString(current)
+        }
+        return resolvedId
+    }
+
+    suspend fun deleteCustomProvider(providerId: String) {
+        context.aiDataStore.edit { prefs ->
+            val current = decodeProviders(prefs[Keys.PROVIDERS_JSON])
+                .filterNot { !it.builtInPreset && it.id == providerId }
+                .ifEmpty { BuiltInAiPresets.providers }
+            prefs[Keys.PROVIDERS_JSON] = json.encodeToString(current)
+            if (prefs[Keys.ACTIVE_PROVIDER_ID] == providerId) {
+                prefs[Keys.ACTIVE_PROVIDER_ID] = current.first().id
+            }
         }
     }
 

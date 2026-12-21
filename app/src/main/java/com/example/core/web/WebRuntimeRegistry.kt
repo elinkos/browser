@@ -56,7 +56,8 @@ data class PageErrorInfo(
     val url: String,
     val description: String,
     val isSslError: Boolean = false,
-    val isHttpsOnlyFallback: Boolean = false
+    val isHttpsOnlyFallback: Boolean = false,
+    val canProceedSsl: Boolean = false
 )
 
 interface WebEventListener {
@@ -67,6 +68,7 @@ interface WebEventListener {
     fun onFaviconReceived(tabId: String, icon: Bitmap?)
     fun onNavigationStateChanged(tabId: String, canGoBack: Boolean, canGoForward: Boolean, url: String)
     fun onPageError(tabId: String, error: PageErrorInfo)
+    fun onSslErrorPrompt(tabId: String, error: PageErrorInfo, handler: SslErrorHandler)
     fun onAdBlocked(tabId: String)
     fun onPopupBlocked(tabId: String)
     fun onJsDialog(request: JsDialogRequest)
@@ -92,7 +94,14 @@ class WebRuntimeRegistry(
     private val lock = Any()
     private val liveViews = LinkedHashMap<String, AiSelectionWebView>(8, 0.75f, true)
     private val tabMeta = HashMap<String, TabRuntimeMeta>()
+    private val allowedSslHosts = HashSet<String>()
     private var defaultUserAgent: String = ""
+
+    fun allowSslHostForSession(host: String) {
+        if (host.isNotBlank()) {
+            synchronized(lock) { allowedSslHosts.add(host.lowercase()) }
+        }
+    }
 
     data class TabRuntimeMeta(
         val tabId: String,
@@ -391,7 +400,7 @@ class WebRuntimeRegistry(
                     }
                     return false
                 }
-                handleExternalScheme(url)
+                handleExternalScheme(view, url)
                 return true
             }
 
@@ -454,8 +463,24 @@ class WebRuntimeRegistry(
                         view.evaluateJavascript(script.code, null)
                     }
 
-                // Detect <video> tags for playback speed menu
-                view.evaluateJavascript("(function(){return document.querySelectorAll('video').length;})()") { res ->
+                // Detect <video> tags for playback speed menu & keep videos playable inline/fullscreen
+                view.evaluateJavascript(
+                    """
+                    (function(){
+                      var vids = document.querySelectorAll('video');
+                      vids.forEach(function(v){
+                        try {
+                          v.setAttribute('playsinline', '');
+                          v.setAttribute('webkit-playsinline', '');
+                          if (v.getAttribute('controlsList')) {
+                            v.setAttribute('controlsList', v.getAttribute('controlsList').replace(/nofullscreen/gi, '').trim());
+                          }
+                        } catch(_) {}
+                      });
+                      return vids.length;
+                    })();
+                    """.trimIndent()
+                ) { res ->
                     val count = res?.trim()?.toIntOrNull() ?: 0
                     listener.onVideoDetected(tabId, count > 0)
                 }
@@ -476,9 +501,13 @@ class WebRuntimeRegistry(
             }
 
             override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-                // Strictly reject invalid SSL certificates per security best practice
-                handler.cancel()
                 val errUrl = error.url.orEmpty()
+                val host = UrlUtils.extractHost(errUrl).lowercase()
+                val alreadyAllowed = synchronized(lock) { host.isNotBlank() && host in allowedSslHosts }
+                if (alreadyAllowed) {
+                    handler.proceed()
+                    return
+                }
                 val reason = when (error.primaryError) {
                     SslError.SSL_EXPIRED -> "证书已过期"
                     SslError.SSL_IDMISMATCH -> "域名不匹配"
@@ -486,9 +515,15 @@ class WebRuntimeRegistry(
                     SslError.SSL_NOTYETVALID -> "证书尚未生效"
                     else -> "TLS 握手验证失败"
                 }
-                listener.onPageError(
+                listener.onSslErrorPrompt(
                     tabId,
-                    PageErrorInfo(url = errUrl, description = reason, isSslError = true)
+                    PageErrorInfo(
+                        url = errUrl,
+                        description = reason,
+                        isSslError = true,
+                        canProceedSsl = true
+                    ),
+                    handler
                 )
             }
 
@@ -681,27 +716,28 @@ class WebRuntimeRegistry(
         """.trimIndent()
     }
 
-    private fun handleExternalScheme(url: String) {
-        runCatching {
-            val intent = if (url.startsWith("intent:", ignoreCase = true)) {
-                Intent.parseUri(url, Intent.URI_INTENT_SCHEME).apply {
-                    component = null
-                    selector = null
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                }
-            } else {
-                Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
+    private fun handleExternalScheme(view: WebView, url: String) {
+        val lower = url.lowercase()
+        // For intent:// links, prefer loading browser_fallback_url inside the WebView instead of forcing an app jump
+        if (lower.startsWith("intent:")) {
+            runCatching {
+                val intent = Intent.parseUri(url, Intent.URI_INTENT_SCHEME)
+                val fallback = intent.getStringExtra("browser_fallback_url")
+                if (!fallback.isNullOrBlank() && (fallback.startsWith("http://", true) || fallback.startsWith("https://", true))) {
+                    view.loadUrl(fallback)
                 }
             }
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (intent.resolveActivity(context.packageManager) != null) {
-                context.startActivity(intent)
-            } else if (url.startsWith("intent:", ignoreCase = true)) {
-                val fallback = intent.getStringExtra("browser_fallback_url")
-                if (!fallback.isNullOrBlank() && (fallback.startsWith("http://") || fallback.startsWith("https://"))) {
-                    val fbIntent = Intent(Intent.ACTION_VIEW, Uri.parse(fallback)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(fbIntent)
+            return
+        }
+        // Allow only explicit communication schemes to open system apps; block video/shopping app hijacks
+        if (lower.startsWith("tel:") || lower.startsWith("mailto:") || lower.startsWith("sms:")) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                    addCategory(Intent.CATEGORY_BROWSABLE)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (intent.resolveActivity(context.packageManager) != null) {
+                    context.startActivity(intent)
                 }
             }
         }

@@ -122,8 +122,9 @@
 
     <!-- Security / SSL / Errors -->
     <string name="ssl_error_title">连接存在安全风险</string>
-    <string name="ssl_error_desc">网站 %1$s 的安全证书无效或不受信任（%2$s）。为保护您的隐私与数据安全，思页浏览器已拦截此连接。</string>
+    <string name="ssl_error_desc">网站 %1$s 的安全证书无效或不受信任（%2$s）。为保护您的隐私与数据安全，已暂停加载此页面。你可以返回安全页面，或自行决定是否继续访问。</string>
     <string name="ssl_error_go_back">返回安全页面</string>
+    <string name="ssl_error_proceed">仍要继续访问（不安全）</string>
     <string name="https_only_title">该网站暂不支持 HTTPS</string>
     <string name="https_only_continue_http">仍以 HTTP 访问</string>
     <string name="error_page_title">无法加载此页面</string>

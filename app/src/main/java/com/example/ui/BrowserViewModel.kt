@@ -11,6 +11,7 @@ import android.speech.tts.TextToSpeech
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.PermissionRequest
+import android.webkit.SslErrorHandler
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -31,6 +32,7 @@ import com.example.common.UserScript
 import com.example.core.reader.ReaderExtractor
 import com.example.core.reader.ReaderTheme
 import com.example.core.web.AiSelectionWebView
+import com.example.core.web.InPageTranslator
 import com.example.core.web.JsDialogRequest
 import com.example.core.web.PageErrorInfo
 import com.example.core.web.SelectionAction
@@ -111,9 +113,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val allSpaceTabs = LinkedHashMap<String, MutableList<BrowserTab>>()
     private val activeTabPerSpace = HashMap<String, String>()
+    private val pendingSslHandlers = HashMap<String, SslErrorHandler>()
+    private val translationCache = LinkedHashMap<String, Map<Int, String>>()
     private var lastPromptedClipboard: String? = null
     private var suggestionJob: Job? = null
     private var aiStreamJob: Job? = null
+    private var translationJob: Job? = null
     private var tts: TextToSpeech? = null
 
     init {
@@ -702,11 +707,137 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pageSourceModalText = null) }
     }
 
-    fun translateActivePage() {
+    fun translateActivePage(mode: TranslationMode = _uiState.value.translationState.mode) {
         val tab = _uiState.value.activeTab ?: return
-        if (tab.url.isBlank()) return
-        val url = TranslationUrls.buildPageTranslationUrl(translationSettings.value.activeProvider, tab.url)
-        createNewTab(url, incognito = tab.isIncognito, select = true)
+        if (tab.isHome || tab.url.isBlank()) return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        translationJob?.cancel()
+
+        val targetLang = InPageTranslator.targetLanguageCode()
+        val useAi = aiSettings.value.isConfigured
+        val engineLabel = if (useAi) "AI (${aiSettings.value.activeProvider.name})" else "内置翻译"
+
+        _uiState.update {
+            it.copy(
+                translationState = TranslationUiState(
+                    active = true,
+                    loading = true,
+                    mode = mode,
+                    doneCount = 0,
+                    totalCount = 0,
+                    engineLabel = engineLabel,
+                    errorMessage = null
+                )
+            )
+        }
+
+        wv.evaluateJavascript(InPageTranslator.extractSegmentsJs) { raw ->
+            val segments = InPageTranslator.parseSegments(raw)
+            if (segments.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        translationState = it.translationState.copy(
+                            loading = false,
+                            errorMessage = "未检测到需要翻译的外文段落"
+                        )
+                    )
+                }
+                return@evaluateJavascript
+            }
+            _uiState.update {
+                it.copy(translationState = it.translationState.copy(totalCount = segments.size))
+            }
+
+            translationJob = viewModelScope.launch {
+                val results = LinkedHashMap<Int, String>()
+                var anyError: String? = null
+
+                if (useAi) {
+                    val provider = aiSettings.value.activeProvider
+                    val batches = segments.chunked(12)
+                    for (batch in batches) {
+                        val res = InPageTranslator.translateBatchWithAi(runtime.aiClient, provider, batch, targetLang)
+                        res.onSuccess { map ->
+                            map.forEach { (id, tr) ->
+                                results[id] = tr
+                                withContext(Dispatchers.Main) {
+                                    wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
+                                }
+                            }
+                        }.onFailure { err ->
+                            anyError = err.message ?: "AI 翻译失败"
+                        }
+                        _uiState.update {
+                            it.copy(translationState = it.translationState.copy(doneCount = results.size))
+                        }
+                        if (anyError != null && results.isEmpty()) break
+                    }
+                } else {
+                    for (seg in segments) {
+                        val res = InPageTranslator.translateSingleFree(seg.text, targetLang)
+                        res.onSuccess { tr ->
+                            if (tr.isNotBlank()) {
+                                results[seg.id] = tr
+                                withContext(Dispatchers.Main) {
+                                    wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(seg.id, tr, mode), null)
+                                }
+                            }
+                        }.onFailure { err ->
+                            anyError = err.message ?: "翻译请求失败"
+                        }
+                        _uiState.update {
+                            it.copy(translationState = it.translationState.copy(doneCount = results.size))
+                        }
+                        if (anyError != null && results.isEmpty()) break
+                    }
+                }
+
+                if (results.isNotEmpty()) {
+                    translationCache[tab.id] = results
+                }
+                _uiState.update {
+                    it.copy(
+                        translationState = it.translationState.copy(
+                            loading = false,
+                            doneCount = results.size,
+                            errorMessage = if (results.isEmpty()) (anyError ?: "翻译失败，可先在设置中配置 AI 渠道") else null
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun switchTranslationMode(mode: TranslationMode) {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        val cached = translationCache[tab.id]
+        _uiState.update { it.copy(translationState = it.translationState.copy(mode = mode)) }
+        if (cached.isNullOrEmpty()) {
+            translateActivePage(mode)
+            return
+        }
+        cached.forEach { (id, tr) ->
+            wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
+        }
+    }
+
+    fun restoreOriginalPage() {
+        translationJob?.cancel()
+        val tab = _uiState.value.activeTab
+        tab?.let {
+            translationCache.remove(it.id)
+            runtime.webRegistry.getExisting(it.id)?.evaluateJavascript(InPageTranslator.restoreOriginalJs, null)
+        }
+        _uiState.update { it.copy(translationState = TranslationUiState()) }
+    }
+
+    fun toggleForceLandscape() {
+        _uiState.update { it.copy(forceLandscape = !it.forceLandscape) }
+    }
+
+    fun exitForceLandscape() {
+        _uiState.update { it.copy(forceLandscape = false) }
     }
 
     fun saveOfflinePage() {
@@ -1048,9 +1179,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- WebEventListener callbacks ---
 
     override fun onPageStarted(tabId: String, url: String) {
+        pendingSslHandlers.remove(tabId)?.cancel()
         updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10, error = null) }
         if (tabId == _uiState.value.activeTabId && !_uiState.value.isAddressEditing) {
-            _uiState.update { it.copy(addressInput = url, blockedOnPageCount = 0) }
+            translationJob?.cancel()
+            translationCache.remove(tabId)
+            _uiState.update {
+                it.copy(
+                    addressInput = url,
+                    blockedOnPageCount = 0,
+                    translationState = TranslationUiState()
+                )
+            }
         }
         refreshBookmarkFlag(url)
     }
@@ -1089,6 +1229,31 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onPageError(tabId: String, error: PageErrorInfo) {
         updateTab(tabId) { it.copy(isLoading = false, error = error) }
+    }
+
+    override fun onSslErrorPrompt(tabId: String, error: PageErrorInfo, handler: SslErrorHandler) {
+        pendingSslHandlers.remove(tabId)?.cancel()
+        pendingSslHandlers[tabId] = handler
+        updateTab(tabId) { it.copy(isLoading = false, error = error) }
+    }
+
+    fun proceedSslError(tabId: String) {
+        val tab = findTab(tabId) ?: return
+        val host = UrlUtils.extractHost(tab.error?.url ?: tab.url)
+        runtime.webRegistry.allowSslHostForSession(host)
+        val handler = pendingSslHandlers.remove(tabId)
+        updateTab(tabId) { it.copy(error = null, isLoading = true) }
+        if (handler != null) {
+            handler.proceed()
+        } else {
+            runtime.webRegistry.getExisting(tabId)?.reload()
+        }
+    }
+
+    fun cancelSslError(tabId: String) {
+        pendingSslHandlers.remove(tabId)?.cancel()
+        updateTab(tabId) { it.copy(error = null) }
+        goBack()
     }
 
     override fun onAdBlocked(tabId: String) {

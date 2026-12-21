@@ -109,7 +109,7 @@ enum class FullscreenOrientation(val id: String) {
     PORTRAIT("portrait");
 
     companion object {
-        fun fromId(id: String?): FullscreenOrientation = entries.find { it.id == id } ?: SYSTEM
+        fun fromId(id: String?): FullscreenOrientation = entries.find { it.id == id } ?: LANDSCAPE
     }
 }
 

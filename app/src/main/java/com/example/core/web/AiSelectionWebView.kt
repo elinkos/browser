@@ -1,10 +1,12 @@
 package com.example.core.web
 
 import android.content.Context
+import android.os.Build
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
+import android.view.View
 import android.webkit.WebView
 
 enum class SelectionAction {
@@ -19,6 +21,14 @@ class AiSelectionWebView(
     context: Context,
     private val onSelectionAction: (SelectionAction, String) -> Unit
 ) : WebView(context) {
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+        }
+    }
 
     var pullToRefreshListener: ((progress: Float, releaseTrigger: Boolean) -> Unit)? = null
     private var pullStartY = 0f
