@@ -47,6 +47,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.ErrorOutline
@@ -65,6 +66,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -156,6 +158,7 @@ fun BrowserShellScreen(
     var showSiteSettingsSheet by remember { mutableStateOf(false) }
     var showSiteSecuritySheet by remember { mutableStateOf(false) }
     var showVideoSpeedSheet by remember { mutableStateOf(false) }
+    var showMediaSnifferSheet by remember { mutableStateOf(false) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
 
     val activeTab = ui.activeTab
@@ -343,8 +346,10 @@ fun BrowserShellScreen(
                         if (ui.translationState.active) {
                             InPageTranslationBar(
                                 state = ui.translationState,
+                                onSwitchProvider = viewModel::switchTranslationProvider,
                                 onSwitchMode = viewModel::switchTranslationMode,
-                                onRetry = { viewModel.translateActivePage(ui.translationState.mode) },
+                                onContinue = viewModel::translateMoreSegments,
+                                onRetry = { viewModel.translateActivePage(ui.translationState.mode, ui.translationState.providerId) },
                                 onRestore = viewModel::restoreOriginalPage,
                                 modifier = Modifier
                                     .align(if (settings.bottomAddressBar) Alignment.BottomCenter else Alignment.TopCenter)
@@ -382,11 +387,19 @@ fun BrowserShellScreen(
                             onSelect = { item ->
                                 focusManager.clearFocus()
                                 when (item.kind) {
+                                    SuggestionKind.OPEN_URL -> {
+                                        viewModel.setAddressEditing(false)
+                                        viewModel.submitAddressInput(item.target, forceUrl = true)
+                                    }
+                                    SuggestionKind.SEARCH_QUERY -> {
+                                        viewModel.setAddressEditing(false)
+                                        viewModel.submitAddressInput(item.target, forceSearch = true)
+                                    }
                                     SuggestionKind.ASK_AI -> {
                                         viewModel.setAddressEditing(false)
                                         viewModel.openAiSheet(item.target)
                                     }
-                                    SuggestionKind.SEARCH_HISTORY -> viewModel.submitAddressInput(item.target)
+                                    SuggestionKind.SEARCH_HISTORY -> viewModel.submitAddressInput(item.target, forceSearch = true)
                                     else -> viewModel.loadUrlInTab(activeTab?.id ?: return@SuggestionsOverlay, item.target)
                                 }
                             },
@@ -453,6 +466,8 @@ fun BrowserShellScreen(
             isHome = activeTab?.isHome ?: true,
             desktopMode = activeTab?.desktopMode ?: false,
             forceLandscape = ui.forceLandscape,
+            mediaSnifferEnabled = settings.mediaSnifferEnabled,
+            sniffedMediaCount = ui.sniffedMedia.size,
             hasVideo = activeTab?.hasVideo ?: false,
             videoSpeed = activeTab?.videoSpeed ?: 1.0f,
             isBookmarked = ui.isActiveBookmarked,
@@ -472,6 +487,10 @@ fun BrowserShellScreen(
             onTranslate = viewModel::translateActivePage,
             onToggleDesktop = viewModel::toggleDesktopModeForActiveTab,
             onToggleLandscape = viewModel::toggleForceLandscape,
+            onOpenMediaSniffer = {
+                showMediaSnifferSheet = true
+                if (settings.mediaSnifferEnabled) viewModel.rescanMediaInActiveTab()
+            },
             onSaveOffline = viewModel::saveOfflinePage,
             onSaveReadingList = viewModel::saveToReadingList,
             onScreenshot = viewModel::captureScreenshot,
@@ -638,6 +657,24 @@ fun BrowserShellScreen(
         )
     }
 
+    if (showMediaSnifferSheet) {
+        MediaSnifferSheet(
+            enabled = settings.mediaSnifferEnabled,
+            items = ui.sniffedMedia,
+            onToggleEnabled = viewModel::setMediaSnifferEnabled,
+            onRescan = viewModel::rescanMediaInActiveTab,
+            onClear = viewModel::clearSniffedMedia,
+            onOpen = { url -> viewModel.createNewTab(url, incognito = activeTab?.isIncognito ?: false, select = true) },
+            onCopy = { url ->
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                cm?.setPrimaryClip(ClipData.newPlainText("MediaURL", url))
+                viewModel.showBanner("已复制媒体链接")
+            },
+            onDownload = { url -> viewModel.onDownloadRequested(url, "", "", "") },
+            onDismiss = { showMediaSnifferSheet = false }
+        )
+    }
+
     if (showAddShortcutDialog) {
         AddShortcutDialog(
             onConfirm = { title, url ->
@@ -726,26 +763,34 @@ private fun BrowserHomeContent(
                     Text("默认搜索引擎", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         BuiltInSearchEngines.all.take(4).forEach { eng ->
+                            val selected = selectedEngineId == eng.id
                             FilterChip(
-                                selected = selectedEngineId == eng.id,
+                                selected = selected,
                                 onClick = { onSelectEngine(eng.id) },
-                                label = { Text(eng.name) }
+                                leadingIcon = if (selected) { { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) } } else null,
+                                colors = highContrastChipColors(),
+                                label = { Text(eng.name, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) }
                             )
                         }
                     }
                     Text("主题与布局", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         ThemeAccent.entries.take(4).forEach { acc ->
+                            val selected = selectedAccent == acc
                             FilterChip(
-                                selected = selectedAccent == acc,
+                                selected = selected,
                                 onClick = { onSelectAccent(acc) },
-                                label = { Text(acc.labelZh) }
+                                leadingIcon = if (selected) { { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) } } else null,
+                                colors = highContrastChipColors(),
+                                label = { Text(acc.labelZh, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) }
                             )
                         }
                         FilterChip(
                             selected = bottomAddressBar,
                             onClick = { onToggleBottomBar(!bottomAddressBar) },
-                            label = { Text(if (bottomAddressBar) "底栏模式" else "顶栏模式") }
+                            leadingIcon = if (bottomAddressBar) { { Icon(Icons.Default.Check, null, Modifier.size(16.dp)) } } else null,
+                            colors = highContrastChipColors(),
+                            label = { Text(if (bottomAddressBar) "底栏模式" else "顶栏模式", fontWeight = if (bottomAddressBar) FontWeight.Bold else FontWeight.Normal) }
                         )
                     }
                 }
@@ -881,6 +926,7 @@ private fun WebViewContainer(
     edgeGesturesEnabled: Boolean,
     hapticEnabled: Boolean
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var pullProgress by remember(tab.id) { mutableFloatStateOf(0f) }
     val cachedThumbnail by produceState<Bitmap?>(initialValue = null, tab.id, tab.isIncognito) {
@@ -897,7 +943,7 @@ private fun WebViewContainer(
                 }
             },
             update = { host ->
-                val targetWebView = viewModel.getOrCreateWebViewForTab(tab)
+                val targetWebView = viewModel.getOrCreateWebViewForTab(tab, context)
                 targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
                     pullProgress = progress
                     if (releaseTrigger) {
@@ -1056,10 +1102,11 @@ private fun SuggestionsOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val icon = when (item.kind) {
+                        SuggestionKind.OPEN_URL -> Icons.Default.Public
+                        SuggestionKind.SEARCH_QUERY, SuggestionKind.SEARCH_HISTORY -> Icons.Default.Search
                         SuggestionKind.ASK_AI -> Icons.Default.AutoAwesome
                         SuggestionKind.BOOKMARK, SuggestionKind.ARCHIVE_FTS -> Icons.Default.Bookmark
                         SuggestionKind.HISTORY -> Icons.Default.History
-                        SuggestionKind.SEARCH_HISTORY -> Icons.Default.Search
                     }
                     Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(12.dp))
@@ -1074,23 +1121,35 @@ private fun SuggestionsOverlay(
 }
 
 @Composable
+private fun highContrastChipColors() = FilterChipDefaults.filterChipColors(
+    selectedContainerColor = MaterialTheme.colorScheme.primary,
+    selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    labelColor = MaterialTheme.colorScheme.onSurface
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun InPageTranslationBar(
     state: TranslationUiState,
+    onSwitchProvider: (String) -> Unit,
     onSwitchMode: (TranslationMode) -> Unit,
+    onContinue: () -> Unit,
     onRetry: () -> Unit,
     onRestore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
         tonalElevation = 6.dp,
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
@@ -1101,23 +1160,51 @@ private fun InPageTranslationBar(
                         else -> "${state.engineLabel} · ${state.doneCount}段"
                     },
                     style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = if (state.errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
+                if (state.remainingCount > 0 && !state.loading) {
+                    TextButton(onClick = onContinue, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("续译(${state.remainingCount})", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 FilterChip(
                     selected = state.mode == TranslationMode.BILINGUAL,
                     onClick = { onSwitchMode(TranslationMode.BILINGUAL) },
-                    label = { Text("双语", style = MaterialTheme.typography.labelSmall) }
+                    colors = highContrastChipColors(),
+                    label = { Text("双语", style = MaterialTheme.typography.labelSmall, fontWeight = if (state.mode == TranslationMode.BILINGUAL) FontWeight.Bold else FontWeight.Normal) }
                 )
                 FilterChip(
                     selected = state.mode == TranslationMode.REPLACE,
                     onClick = { onSwitchMode(TranslationMode.REPLACE) },
-                    label = { Text("译文", style = MaterialTheme.typography.labelSmall) }
+                    colors = highContrastChipColors(),
+                    label = { Text("译文", style = MaterialTheme.typography.labelSmall, fontWeight = if (state.mode == TranslationMode.REPLACE) FontWeight.Bold else FontWeight.Normal) }
                 )
-                TextButton(onClick = onRestore, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                TextButton(onClick = onRestore, contentPadding = PaddingValues(horizontal = 6.dp)) {
                     Text("原文", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                listOf(
+                    "bing" to "微软",
+                    "google" to "Google",
+                    "mymemory" to "MyMemory",
+                    "ai" to "AI"
+                ).forEach { (pid, label) ->
+                    val active = state.providerId == pid || (pid == "bing" && state.providerId !in setOf("bing", "google", "mymemory", "ai"))
+                    FilterChip(
+                        selected = active,
+                        onClick = { onSwitchProvider(pid) },
+                        leadingIcon = if (active) { { Icon(Icons.Default.Check, null, Modifier.size(14.dp)) } } else null,
+                        colors = highContrastChipColors(),
+                        label = { Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) }
+                    )
                 }
             }
             state.errorMessage?.let { msg ->

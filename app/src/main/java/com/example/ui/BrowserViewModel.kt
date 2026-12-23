@@ -88,10 +88,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val siteSettingsMap: StateFlow<Map<String, SiteSettings>> = runtime.siteConfigRepo.siteSettingsMap
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     val sitePermissions = runtime.siteConfigRepo.sitePermissions
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val shortcuts = runtime.shortcutRepo.shortcuts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -375,7 +375,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         persistCurrentSpaceTabs()
     }
 
-    fun getOrCreateWebViewForTab(tab: BrowserTab): AiSelectionWebView {
+    fun getOrCreateWebViewForTab(tab: BrowserTab, uiContext: Context? = null): AiSelectionWebView {
         val space = spacesState.value.spaces.find { it.id == tab.spaceId }
         val host = UrlUtils.extractHost(tab.url)
         val wv = runtime.webRegistry.getOrCreateWebView(
@@ -387,7 +387,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             siteSettings = siteSettingsMap.value[host],
             adBlockSettings = adBlockSettings.value,
             userscripts = userscripts.value,
-            listener = this
+            listener = this,
+            uiContext = uiContext
         )
         if (!tab.isHome && tab.url.isNotBlank() && wv.url.isNullOrBlank()) {
             runtime.webRegistry.loadUrlWithSpaceHeaders(wv, tab.url, space)
@@ -402,11 +403,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val template = activeSearchUrlTemplate()
         val resolved = when {
             forceSearch -> UrlUtils.buildSearchUrl(trimmed, template)
-            forceUrl -> if (trimmed.contains("://")) trimmed else "https://$trimmed"
+            forceUrl -> UrlUtils.normalizeExplicitUrl(trimmed)
             else -> UrlUtils.resolveInput(trimmed, template)
         }
         if (resolved.isBlank()) return
-        if (!tab.isIncognito && (forceSearch || (!trimmed.contains(".") && !trimmed.startsWith("http")))) {
+        val lower = resolved.lowercase()
+        val isHttpLike = lower.startsWith("http://") || lower.startsWith("https://") ||
+            lower.startsWith("about:") || lower.startsWith("data:") || lower.startsWith("blob:") ||
+            lower.startsWith("file:")
+        if (!isHttpLike) {
+            _uiState.update { it.copy(isAddressEditing = false, suggestions = emptyList()) }
+            val launched = runtime.webRegistry.launchExternalAppIntent(resolved)
+            if (!launched) {
+                showBanner("当前设备未安装支持该协议的应用：$resolved")
+            }
+            return
+        }
+        if (!tab.isIncognito && (forceSearch || !UrlUtils.looksLikeUrl(trimmed))) {
             viewModelScope.launch { runtime.historyRepo.recordSearchQuery(tab.spaceId, trimmed) }
         }
         _uiState.update { it.copy(isAddressEditing = false, suggestions = emptyList()) }
@@ -495,6 +508,29 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             val spaceId = spacesState.value.activeSpaceId
             val list = mutableListOf<AddressSuggestion>()
+            val isUrlLike = UrlUtils.looksLikeUrl(q)
+            val explicitUrl = UrlUtils.normalizeExplicitUrl(q)
+            val openUrlSuggestion = AddressSuggestion(
+                title = "进入网址：$explicitUrl",
+                subtitle = "按网址/协议直接打开（支持 http / https / ftp 等）",
+                target = explicitUrl,
+                kind = SuggestionKind.OPEN_URL
+            )
+            val searchSuggestion = AddressSuggestion(
+                title = "搜索：$q",
+                subtitle = "使用 ${settings.value.activeSearchEngine.name} 搜索",
+                target = q,
+                kind = SuggestionKind.SEARCH_QUERY
+            )
+            if (isUrlLike) {
+                list.add(openUrlSuggestion)
+                list.add(searchSuggestion)
+            } else {
+                list.add(searchSuggestion)
+                if (!q.contains(" ")) {
+                    list.add(openUrlSuggestion)
+                }
+            }
             if (aiSettings.value.isConfigured) {
                 list.add(AddressSuggestion("问 AI：$q", "在内置 AI 助手中对话", q, SuggestionKind.ASK_AI))
             }
@@ -707,105 +743,145 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pageSourceModalText = null) }
     }
 
-    fun translateActivePage(mode: TranslationMode = _uiState.value.translationState.mode) {
+    fun translateActivePage(
+        mode: TranslationMode = _uiState.value.translationState.mode,
+        overrideProviderId: String? = null,
+        continueExisting: Boolean = false
+    ) {
         val tab = _uiState.value.activeTab ?: return
         if (tab.isHome || tab.url.isBlank()) return
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
         translationJob?.cancel()
 
-        val targetLang = InPageTranslator.targetLanguageCode()
-        val useAi = aiSettings.value.isConfigured
-        val engineLabel = if (useAi) "AI (${aiSettings.value.activeProvider.name})" else "内置翻译"
+        val providerId = overrideProviderId ?: translationSettings.value.selectedProviderId
+        val useAi = providerId == "ai"
+        val aiCfg = aiSettings.value.isConfigured
+        val engineLabel = when (providerId) {
+            "bing" -> "微软翻译"
+            "google" -> "Google"
+            "mymemory" -> "MyMemory"
+            "ai" -> "AI (${aiSettings.value.activeProvider.name})"
+            else -> "微软翻译"
+        }
 
+        if (!continueExisting) {
+            translationCache.remove(tab.id)
+            wv.evaluateJavascript(InPageTranslator.restoreOriginalJs, null)
+        }
+
+        val prevDone = if (continueExisting) (translationCache[tab.id]?.size ?: 0) else 0
         _uiState.update {
             it.copy(
                 translationState = TranslationUiState(
                     active = true,
                     loading = true,
                     mode = mode,
-                    doneCount = 0,
-                    totalCount = 0,
+                    providerId = providerId,
+                    doneCount = prevDone,
+                    totalCount = prevDone,
+                    remainingCount = 0,
                     engineLabel = engineLabel,
                     errorMessage = null
                 )
             )
         }
 
-        wv.evaluateJavascript(InPageTranslator.extractSegmentsJs) { raw ->
-            val segments = InPageTranslator.parseSegments(raw)
-            if (segments.isEmpty()) {
-                _uiState.update {
-                    it.copy(
-                        translationState = it.translationState.copy(
-                            loading = false,
-                            errorMessage = "未检测到需要翻译的外文段落"
-                        )
-                    )
-                }
-                return@evaluateJavascript
-            }
-            _uiState.update {
-                it.copy(translationState = it.translationState.copy(totalCount = segments.size))
-            }
-
-            translationJob = viewModelScope.launch {
-                val results = LinkedHashMap<Int, String>()
-                var anyError: String? = null
-
-                if (useAi) {
-                    val provider = aiSettings.value.activeProvider
-                    val batches = segments.chunked(12)
-                    for (batch in batches) {
-                        val res = InPageTranslator.translateBatchWithAi(runtime.aiClient, provider, batch, targetLang)
-                        res.onSuccess { map ->
-                            map.forEach { (id, tr) ->
-                                results[id] = tr
-                                withContext(Dispatchers.Main) {
-                                    wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
-                                }
-                            }
-                        }.onFailure { err ->
-                            anyError = err.message ?: "AI 翻译失败"
-                        }
+        val extractDelayMs = if (continueExisting) 0L else 120L
+        viewModelScope.launch {
+            if (extractDelayMs > 0) delay(extractDelayMs)
+            withContext(Dispatchers.Main) {
+                wv.evaluateJavascript(InPageTranslator.buildExtractSegmentsJs(maxBatch = 36)) { raw ->
+                    val extraction = InPageTranslator.parseExtractionResult(raw)
+                    val segments = extraction.segments
+                    if (segments.isEmpty()) {
                         _uiState.update {
-                            it.copy(translationState = it.translationState.copy(doneCount = results.size))
+                            it.copy(
+                                translationState = it.translationState.copy(
+                                    loading = false,
+                                    remainingCount = 0,
+                                    errorMessage = if (continueExisting) null else "未检测到需要翻译的外文段落"
+                                )
+                            )
                         }
-                        if (anyError != null && results.isEmpty()) break
+                        return@evaluateJavascript
                     }
-                } else {
-                    for (seg in segments) {
-                        val res = InPageTranslator.translateSingleFree(seg.text, targetLang)
-                        res.onSuccess { tr ->
-                            if (tr.isNotBlank()) {
-                                results[seg.id] = tr
-                                withContext(Dispatchers.Main) {
-                                    wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(seg.id, tr, mode), null)
-                                }
-                            }
-                        }.onFailure { err ->
-                            anyError = err.message ?: "翻译请求失败"
-                        }
-                        _uiState.update {
-                            it.copy(translationState = it.translationState.copy(doneCount = results.size))
-                        }
-                        if (anyError != null && results.isEmpty()) break
-                    }
-                }
-
-                if (results.isNotEmpty()) {
-                    translationCache[tab.id] = results
-                }
-                _uiState.update {
-                    it.copy(
-                        translationState = it.translationState.copy(
-                            loading = false,
-                            doneCount = results.size,
-                            errorMessage = if (results.isEmpty()) (anyError ?: "翻译失败，可先在设置中配置 AI 渠道") else null
+                    _uiState.update {
+                        it.copy(
+                            translationState = it.translationState.copy(
+                                totalCount = prevDone + segments.size,
+                                remainingCount = extraction.remaining
+                            )
                         )
-                    )
+                    }
+
+                    translationJob = viewModelScope.launch {
+                        val results = LinkedHashMap<Int, String>(translationCache[tab.id].orEmpty())
+                        var anyError: String? = null
+                        val chunkSize = if (providerId == "google" || providerId == "mymemory") 4 else 12
+                        val batches = segments.chunked(chunkSize)
+
+                        for (batch in batches) {
+                            val res = InPageTranslator.translateBatch(
+                                providerId = providerId,
+                                segments = batch,
+                                aiClient = runtime.aiClient,
+                                aiProvider = aiSettings.value.activeProvider,
+                                aiConfigured = aiCfg
+                            )
+                            res.onSuccess { map ->
+                                map.forEach { (id, tr) ->
+                                    results[id] = tr
+                                    withContext(Dispatchers.Main) {
+                                        wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
+                                    }
+                                }
+                            }.onFailure { err ->
+                                anyError = err.message ?: "翻译请求失败"
+                            }
+                            _uiState.update {
+                                it.copy(translationState = it.translationState.copy(doneCount = results.size))
+                            }
+                            if (anyError != null && results.size == prevDone) break
+                        }
+
+                        if (results.isNotEmpty()) {
+                            translationCache[tab.id] = results
+                        }
+                        val errText = if (results.size == prevDone) {
+                            anyError ?: (if (useAi && !aiCfg) "请先配置 AI 渠道" else "翻译失败，请尝试切换翻译引擎")
+                        } else null
+                        _uiState.update {
+                            it.copy(
+                                translationState = it.translationState.copy(
+                                    loading = false,
+                                    doneCount = results.size,
+                                    errorMessage = errText
+                                )
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+
+    fun switchTranslationProvider(providerId: String) {
+        viewModelScope.launch {
+            runtime.translationRepo.selectProvider(providerId)
+        }
+        translateActivePage(
+            mode = _uiState.value.translationState.mode,
+            overrideProviderId = providerId,
+            continueExisting = false
+        )
+    }
+
+    fun translateMoreSegments() {
+        translateActivePage(
+            mode = _uiState.value.translationState.mode,
+            overrideProviderId = _uiState.value.translationState.providerId,
+            continueExisting = true
+        )
     }
 
     fun switchTranslationMode(mode: TranslationMode) {
@@ -1188,6 +1264,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 it.copy(
                     addressInput = url,
                     blockedOnPageCount = 0,
+                    sniffedMedia = emptyList(),
                     translationState = TranslationUiState()
                 )
             }
@@ -1328,20 +1405,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     override fun onGeolocationPrompt(tabId: String, origin: String, callback: GeolocationPermissions.Callback) {
         val tab = findTab(tabId)
         val spaceId = tab?.spaceId ?: SpaceData.DEFAULT_SPACE_ID
-        val host = UrlUtils.extractHost(origin).ifBlank { origin }
-        val saved = sitePermissions.value.find { it.spaceId == spaceId && it.host == host }?.location ?: PermissionState.ASK
-        when (saved) {
-            PermissionState.ALLOW -> callback.invoke(origin, true, false)
-            PermissionState.DENY -> callback.invoke(origin, false, false)
-            PermissionState.ASK -> _uiState.update {
-                it.copy(
-                    pendingPermission = PendingWebPermission(
-                        host = host,
-                        types = listOf(SitePermissionType.LOCATION),
-                        geoOrigin = origin,
-                        geoCallback = callback
+        val host = UrlUtils.extractHost(origin).ifBlank { origin.lowercase().trimEnd('/') }
+        viewModelScope.launch {
+            val savedList = sitePermissions.value.ifEmpty { runtime.siteConfigRepo.sitePermissions.first() }
+            val saved = savedList.find {
+                it.spaceId == spaceId && (it.host == host || it.host == origin.lowercase().trimEnd('/'))
+            }?.location ?: PermissionState.ASK
+            when (saved) {
+                PermissionState.ALLOW -> callback.invoke(origin, true, true)
+                PermissionState.DENY -> callback.invoke(origin, false, true)
+                PermissionState.ASK -> _uiState.update {
+                    it.copy(
+                        pendingPermission = PendingWebPermission(
+                            host = host,
+                            types = listOf(SitePermissionType.LOCATION),
+                            geoOrigin = origin,
+                            geoCallback = callback
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -1358,15 +1440,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             request.deny()
             return
         }
+        val tab = findTab(tabId)
+        val spaceId = tab?.spaceId ?: SpaceData.DEFAULT_SPACE_ID
         val host = UrlUtils.extractHost(request.origin?.toString()).ifBlank { "unknown" }
-        _uiState.update {
-            it.copy(
-                pendingPermission = PendingWebPermission(
-                    host = host,
-                    types = mapped,
-                    webRequest = request
-                )
-            )
+        viewModelScope.launch {
+            val savedList = sitePermissions.value.ifEmpty { runtime.siteConfigRepo.sitePermissions.first() }
+            val entry = savedList.find { it.spaceId == spaceId && it.host == host }
+            val states = mapped.map { t ->
+                when (t) {
+                    SitePermissionType.CAMERA -> entry?.camera ?: PermissionState.ASK
+                    SitePermissionType.MICROPHONE -> entry?.microphone ?: PermissionState.ASK
+                    else -> PermissionState.ASK
+                }
+            }
+            when {
+                states.all { it == PermissionState.ALLOW } -> request.grant(request.resources)
+                states.any { it == PermissionState.DENY } -> request.deny()
+                else -> _uiState.update {
+                    it.copy(
+                        pendingPermission = PendingWebPermission(
+                            host = host,
+                            types = mapped,
+                            webRequest = request
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -1382,7 +1481,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
-        pending.geoCallback?.invoke(pending.geoOrigin, allow, false)
+        pending.geoCallback?.invoke(pending.geoOrigin, allow, remember)
         pending.webRequest?.let { req ->
             if (allow) req.grant(req.resources) else req.deny()
         }
@@ -1492,6 +1591,60 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onVideoDetected(tabId: String, hasVideo: Boolean) {
         updateTab(tabId) { it.copy(hasVideo = hasVideo) }
+    }
+
+    override fun onMediaSniffed(tabId: String, url: String, mimeHint: String) {
+        if (!settings.value.mediaSnifferEnabled) return
+        if (tabId != _uiState.value.activeTabId) return
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) return
+        val ext = cleanUrl.substringBefore("?").substringBefore("#").substringAfterLast('.', "").lowercase().take(6)
+        val kind = when {
+            ext in setOf("m3u8", "mpd") -> MediaKind.STREAM
+            ext in setOf("mp3", "m4a", "aac", "flac", "ogg", "wav") -> MediaKind.AUDIO
+            else -> MediaKind.VIDEO
+        }
+        _uiState.update { st ->
+            if (st.sniffedMedia.any { it.url == cleanUrl } || st.sniffedMedia.size >= 60) st
+            else st.copy(sniffedMedia = st.sniffedMedia + SniffedMediaItem(cleanUrl, kind, ext.ifBlank { "media" }))
+        }
+    }
+
+    fun setMediaSnifferEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            runtime.settingsRepo.update { it.copy(mediaSnifferEnabled = enabled) }
+        }
+        if (enabled) {
+            rescanMediaInActiveTab()
+        } else {
+            _uiState.update { it.copy(sniffedMedia = emptyList()) }
+        }
+    }
+
+    fun rescanMediaInActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        wv.evaluateJavascript(
+            """
+            (function(){
+              var out = [];
+              document.querySelectorAll('video, video > source, audio, audio > source').forEach(function(el){
+                var s = el.currentSrc || el.src || '';
+                if (s && /^https?:\/\//i.test(s)) out.push(s);
+              });
+              return JSON.stringify(out);
+            })();
+            """.trimIndent()
+        ) { raw ->
+            val decoded = AiSelectionWebView.decodeJsString(raw)
+            Regex(""""(https?://[^"]+)"""").findAll(decoded).forEach { m ->
+                onMediaSniffed(tab.id, m.groupValues[1])
+            }
+        }
+    }
+
+    fun clearSniffedMedia() {
+        _uiState.update { it.copy(sniffedMedia = emptyList()) }
     }
 
     override fun onRendererCrashed(tabId: String, didCrash: Boolean) {

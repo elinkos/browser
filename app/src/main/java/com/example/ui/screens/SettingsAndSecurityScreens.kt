@@ -316,6 +316,14 @@ fun SettingsScreen(
                             }
                         )
                     }
+                    if (matchesSearch("资源嗅探", "媒体嗅探", "视频嗅探", "m3u8", "mp4", "sniffer")) {
+                        SettingsSwitchItem(
+                            title = "媒体资源嗅探",
+                            subtitle = "默认关闭以节省性能；开启后可探测网页中的视频/音频链接",
+                            checked = settings.mediaSnifferEnabled,
+                            onCheckedChange = { c -> viewModel.setMediaSnifferEnabled(c) }
+                        )
+                    }
                     if (matchesSearch("User-Agent", "UA", "桌面版")) {
                         SettingsItem(
                             title = "全局 User-Agent",

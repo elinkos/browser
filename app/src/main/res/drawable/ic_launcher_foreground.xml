@@ -4,18 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist crisp geometric ring + folded page compass mark -->
+    <!-- Minimalist original "思页" mark: twin layered rounded book/page sheets subtly offset -->
+    <!-- Back page (soft translucent white) -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
-        android:strokeWidth="5.5"
-        android:strokeColor="#FFFFFF" />
-    <!-- Sleek slanted compass needle / page fold -->
+        android:fillColor="#66FFFFFF"
+        android:pathData="M41,30 L69,30 Q75,30 75,36 L75,66 Q75,70 71,70 L41,70 Q37,70 37,66 L37,34 Q37,30 41,30 Z" />
+    <!-- Front page (crisp pure white, clean corner notch evoking a turning page) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M64.5,43.5 L57.5,58.5 L43.5,64.5 L50.5,49.5 Z" />
-    <!-- Center pin dot -->
+        android:pathData="M35,38 L61,38 Q67,38 67,44 L67,72 Q67,78 61,78 L39,78 Q33,78 33,72 L33,40 Q33,38 35,38 Z" />
+    <!-- Minimal accent bar inside front page (reading line / thought bookmark) -->
     <path
-        android:fillColor="#0F6B6A"
-        android:pathData="M54,51.2 A2.8,2.8 0 1,1 53.99,51.2 Z" />
+        android:fillColor="#114C52"
+        android:pathData="M42,50 L56,50 Q58,50 58,52 L58,53 Q58,55 56,55 L42,55 Q40,55 40,53 L40,52 Q40,50 42,50 Z" />
+    <path
+        android:fillColor="#114C52"
+        android:pathData="M42,60 L51,60 Q53,60 53,62 L53,63 Q53,65 51,65 L42,65 Q40,65 40,63 L40,62 Q40,60 42,60 Z" />
 </vector>

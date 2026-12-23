@@ -1,6 +1,7 @@
 package com.example.ui.shell
 
 import android.webkit.WebView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -38,6 +39,7 @@ import androidx.compose.material.icons.filled.AddToHomeScreen
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -50,7 +52,10 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Radar
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
 import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Settings
@@ -108,6 +113,7 @@ import com.example.ui.LongPressTarget
 import com.example.ui.PendingDownloadRequest
 import com.example.ui.PendingWebPermission
 import com.example.ui.ReaderUiState
+import com.example.ui.SniffedMediaItem
 import com.example.ui.components.LabeledCheckbox
 import com.example.ui.components.SettingsSwitchItem
 import com.example.ui.theme.MonoFontFamily
@@ -128,6 +134,8 @@ fun BrowserMenuSheet(
     isHome: Boolean,
     desktopMode: Boolean,
     forceLandscape: Boolean = false,
+    mediaSnifferEnabled: Boolean = false,
+    sniffedMediaCount: Int = 0,
     hasVideo: Boolean,
     videoSpeed: Float,
     isBookmarked: Boolean,
@@ -147,6 +155,7 @@ fun BrowserMenuSheet(
     onTranslate: () -> Unit,
     onToggleDesktop: () -> Unit,
     onToggleLandscape: () -> Unit = {},
+    onOpenMediaSniffer: () -> Unit = {},
     onSaveOffline: () -> Unit,
     onSaveReadingList: () -> Unit,
     onScreenshot: () -> Unit,
@@ -175,6 +184,15 @@ fun BrowserMenuSheet(
             add(MenuTileItem("translate", stringResource(R.string.menu_translate_page), Icons.Default.Translate) { onDismiss(); onTranslate() })
             add(MenuTileItem("desktop", stringResource(R.string.menu_desktop_mode), Icons.Default.DesktopWindows, highlighted = desktopMode) { onDismiss(); onToggleDesktop() })
             add(MenuTileItem("landscape", if (forceLandscape) "退出横屏" else "全屏横屏", Icons.Default.ScreenRotation, highlighted = forceLandscape) { onDismiss(); onToggleLandscape() })
+            add(
+                MenuTileItem(
+                    id = "sniffer",
+                    label = "资源嗅探",
+                    icon = Icons.Default.Radar,
+                    highlighted = mediaSnifferEnabled,
+                    badge = if (!mediaSnifferEnabled) "关" else if (sniffedMediaCount > 0) "$sniffedMediaCount" else "开"
+                ) { onDismiss(); onOpenMediaSniffer() }
+            )
             add(MenuTileItem("read_later", stringResource(R.string.menu_save_reading_list), if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder) { onDismiss(); onSaveReadingList() })
             add(MenuTileItem("offline", stringResource(R.string.menu_save_offline), Icons.Default.SaveAlt) { onDismiss(); onSaveOffline() })
             add(MenuTileItem("shot", stringResource(R.string.menu_screenshot), Icons.Default.PhotoCamera) { onDismiss(); onScreenshot() })
@@ -206,31 +224,49 @@ fun BrowserMenuSheet(
             items(tiles, key = { it.id }) { tile ->
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = if (tile.highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                    color = if (tile.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = if (tile.highlighted) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = tile.onClick)
                         .testTag("menu_tile_${tile.id}")
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = tile.icon,
-                            contentDescription = tile.label,
-                            tint = if (tile.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = tile.badge?.let { "${tile.label} ($it)" } ?: tile.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        if (tile.highlighted) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = "已选中",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(13.dp)
+                            )
+                        }
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp, horizontal = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = tile.icon,
+                                contentDescription = tile.label,
+                                tint = if (tile.highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = tile.badge?.let { "${tile.label} ($it)" } ?: tile.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (tile.highlighted) FontWeight.Bold else FontWeight.Normal,
+                                color = if (tile.highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
@@ -1009,4 +1045,125 @@ fun DownloadConfirmDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MediaSnifferSheet(
+    enabled: Boolean,
+    items: List<SniffedMediaItem>,
+    onToggleEnabled: (Boolean) -> Unit,
+    onRescan: () -> Unit,
+    onClear: () -> Unit,
+    onOpen: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onDownload: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("媒体资源嗅探 (${items.size})", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (enabled) {
+                        TextButton(onClick = onRescan) {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("扫描")
+                        }
+                    }
+                    if (items.isNotEmpty()) {
+                        TextButton(onClick = onClear) { Text("清空") }
+                    }
+                }
+            }
+            SettingsSwitchItem(
+                title = "启用资源嗅探",
+                subtitle = "开启后会检测网页中的音视频链接；关闭可节省电量与性能。",
+                checked = enabled,
+                onCheckedChange = onToggleEnabled
+            )
+            HorizontalDivider()
+            if (!enabled) {
+                Text(
+                    text = "当前已关闭。开启后刷新页面或点击「扫描」即可探测 mp4 / m3u8 / mp3 等媒体资源。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
+            } else if (items.isEmpty()) {
+                Text(
+                    text = "暂未嗅探到媒体资源。播放视频或刷新页面后会自动捕获。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                ) {
+                    items(items, key = { it.url }) { media ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = "${media.kind.labelZh} · ${media.ext.uppercase()}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = media.url,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = MonoFontFamily,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { onDismiss(); onOpen(media.url) }) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("打开")
+                                }
+                                TextButton(onClick = { onCopy(media.url) }) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("复制")
+                                }
+                                TextButton(onClick = { onDismiss(); onDownload(media.url) }) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("下载")
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

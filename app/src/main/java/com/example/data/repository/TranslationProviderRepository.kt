@@ -17,14 +17,14 @@ import java.util.UUID
 private val Context.translationDataStore: DataStore<Preferences> by preferencesDataStore(name = "csci_translation")
 
 data class TranslationSettings(
-    val selectedProviderId: String = "google",
+    val selectedProviderId: String = "bing",
     val customProviders: List<TranslationProvider> = emptyList()
 ) {
     val allProviders: List<TranslationProvider>
         get() = BuiltInTranslationProviders.all + customProviders
 
     val activeProvider: TranslationProvider
-        get() = allProviders.find { it.id == selectedProviderId } ?: BuiltInTranslationProviders.google
+        get() = allProviders.find { it.id == selectedProviderId } ?: BuiltInTranslationProviders.bing
 }
 
 class TranslationProviderRepository(private val context: Context) {
@@ -41,7 +41,7 @@ class TranslationProviderRepository(private val context: Context) {
             runCatching { json.decodeFromString<List<TranslationProvider>>(it) }.getOrDefault(emptyList())
         } ?: emptyList()
         TranslationSettings(
-            selectedProviderId = prefs[Keys.SELECTED_ID] ?: "google",
+            selectedProviderId = prefs[Keys.SELECTED_ID] ?: "bing",
             customProviders = custom
         )
     }

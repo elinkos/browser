@@ -36,12 +36,26 @@ data class BrowserTab(
 )
 
 enum class SuggestionKind {
+    OPEN_URL,
+    SEARCH_QUERY,
     ASK_AI,
     SEARCH_HISTORY,
     HISTORY,
     BOOKMARK,
     ARCHIVE_FTS
 }
+
+enum class MediaKind(val labelZh: String) {
+    VIDEO("视频"),
+    AUDIO("音频"),
+    STREAM("流媒体")
+}
+
+data class SniffedMediaItem(
+    val url: String,
+    val kind: MediaKind,
+    val ext: String
+)
 
 data class AddressSuggestion(
     val title: String,
@@ -119,8 +133,10 @@ data class TranslationUiState(
     val active: Boolean = false,
     val loading: Boolean = false,
     val mode: TranslationMode = TranslationMode.BILINGUAL,
+    val providerId: String = "bing",
     val doneCount: Int = 0,
     val totalCount: Int = 0,
+    val remainingCount: Int = 0,
     val engineLabel: String = "",
     val errorMessage: String? = null
 )
@@ -138,6 +154,7 @@ data class BrowserUiState(
     val findMatchTotal: Int = 0,
     val isActiveBookmarked: Boolean = false,
     val blockedOnPageCount: Int = 0,
+    val sniffedMedia: List<SniffedMediaItem> = emptyList(),
     val fullscreenView: View? = null,
     val fullscreenCallback: WebChromeClient.CustomViewCallback? = null,
     val forceLandscape: Boolean = false,

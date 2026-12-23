@@ -84,6 +84,7 @@ interface WebEventListener {
     fun onSelectionAction(action: SelectionAction, selectedText: String)
     fun onLongPressHit(type: Int, extra: String)
     fun onVideoDetected(tabId: String, hasVideo: Boolean)
+    fun onMediaSniffed(tabId: String, url: String, mimeHint: String = "")
     fun onRendererCrashed(tabId: String, didCrash: Boolean)
 }
 
@@ -100,6 +101,7 @@ class WebRuntimeRegistry(
     private val allowedExternalSchemes = HashSet<String>()
     private val blockedExternalSchemes = HashSet<String>()
     @Volatile private var currentExternalAppMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK
+    @Volatile private var currentMediaSnifferEnabled: Boolean = false
     private var defaultUserAgent: String = ""
 
     fun allowSslHostForSession(host: String) {
@@ -214,7 +216,8 @@ class WebRuntimeRegistry(
         siteSettings: SiteSettings?,
         adBlockSettings: AdBlockSettings,
         userscripts: List<UserScript>,
-        listener: WebEventListener
+        listener: WebEventListener,
+        uiContext: Context? = null
     ): AiSelectionWebView {
         synchronized(lock) {
             val existing = liveViews[tabId]
@@ -235,7 +238,8 @@ class WebRuntimeRegistry(
                 siteSettings = siteSettings,
                 adBlockSettings = adBlockSettings,
                 userscripts = userscripts,
-                listener = listener
+                listener = listener,
+                uiContext = uiContext
             )
             liveViews[tabId] = webView
             tabMeta[tabId] = TabRuntimeMeta(
@@ -347,11 +351,19 @@ class WebRuntimeRegistry(
         siteSettings: SiteSettings?,
         adBlockSettings: AdBlockSettings,
         userscripts: List<UserScript>,
-        listener: WebEventListener
+        listener: WebEventListener,
+        uiContext: Context? = null
     ): AiSelectionWebView {
-        val webView = AiSelectionWebView(context) { action, text ->
+        // Use Activity context when available so Android Autofill / system password manager works properly!
+        val webViewContext = uiContext ?: context
+        val webView = AiSelectionWebView(webViewContext) { action, text ->
             listener.onSelectionAction(action, text)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+        }
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
         if (defaultUserAgent.isEmpty()) {
             defaultUserAgent = webView.settings.userAgentString
         }
@@ -459,6 +471,9 @@ class WebRuntimeRegistry(
                         }.getOrNull()
                     }
                 }
+                if (currentMediaSnifferEnabled && !request.isForMainFrame && isLikelyMediaUrl(reqUrl)) {
+                    listener.onMediaSniffed(tabId, reqUrl)
+                }
                 if (adBlockSettings.masterEnabled && !request.isForMainFrame) {
                     val pageHost = synchronized(lock) { UrlUtils.extractHost(tabMeta[tabId]?.currentUrl) }
                     val blocked = adBlockEngine.compiledRules.shouldBlock(
@@ -512,6 +527,7 @@ class WebRuntimeRegistry(
                     """
                     (function(){
                       var vids = document.querySelectorAll('video');
+                      var found = [];
                       vids.forEach(function(v){
                         try {
                           v.setAttribute('playsinline', '');
@@ -519,14 +535,34 @@ class WebRuntimeRegistry(
                           if (v.getAttribute('controlsList')) {
                             v.setAttribute('controlsList', v.getAttribute('controlsList').replace(/nofullscreen/gi, '').trim());
                           }
+                          if ($currentMediaSnifferEnabled) {
+                            var s = v.currentSrc || v.src || '';
+                            if (s && /^https?:\/\//i.test(s)) found.push(s);
+                            v.querySelectorAll('source').forEach(function(srcEl){
+                              var ss = srcEl.src || '';
+                              if (ss && /^https?:\/\//i.test(ss)) found.push(ss);
+                            });
+                          }
                         } catch(_) {}
                       });
-                      return vids.length;
+                      if ($currentMediaSnifferEnabled) {
+                        document.querySelectorAll('audio, audio > source').forEach(function(a){
+                          var sa = a.currentSrc || a.src || '';
+                          if (sa && /^https?:\/\//i.test(sa)) found.push(sa);
+                        });
+                      }
+                      return JSON.stringify({count: vids.length, media: found});
                     })();
                     """.trimIndent()
                 ) { res ->
-                    val count = res?.trim()?.toIntOrNull() ?: 0
+                    val decoded = AiSelectionWebView.decodeJsString(res)
+                    val count = Regex(""""count"\s*:\s*(\d+)""").find(decoded)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                     listener.onVideoDetected(tabId, count > 0)
+                    if (currentMediaSnifferEnabled) {
+                        Regex(""""(https?://[^"]+)"""").findAll(decoded).forEach { m ->
+                            listener.onMediaSniffed(tabId, m.groupValues[1])
+                        }
+                    }
                 }
             }
 
@@ -716,6 +752,7 @@ class WebRuntimeRegistry(
         val effectiveAutoplay = siteSettings?.autoplayOverride ?: settings.autoplayAllowed
         val block3p = siteSettings?.blockThirdPartyCookiesOverride ?: settings.blockThirdPartyCookies
         currentExternalAppMode = settings.externalAppLaunchMode
+        currentMediaSnifferEnabled = settings.mediaSnifferEnabled
 
         webView.settings.apply {
             javaScriptEnabled = effectiveJs
@@ -835,5 +872,14 @@ class WebRuntimeRegistry(
         const val READING_VIRTUAL_HOST = "csci-reading.local"
         private const val DESKTOP_UA =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        private val MEDIA_EXT_REGEX = Regex(
+            """\.(mp4|m3u8|mpd|webm|flv|mkv|mov|mp3|m4a|aac|flac|ogg|wav)(\?|$|#)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isLikelyMediaUrl(url: String): Boolean {
+            if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
+            return MEDIA_EXT_REGEX.containsMatchIn(url)
+        }
     }
 }

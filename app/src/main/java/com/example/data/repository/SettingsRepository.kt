@@ -34,6 +34,7 @@ data class BrowserSettings(
     val autoplayAllowed: Boolean = false,
     val fullscreenOrientation: FullscreenOrientation = FullscreenOrientation.LANDSCAPE,
     val externalAppLaunchMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK,
+    val mediaSnifferEnabled: Boolean = false,
     val pageZoomPercent: Int = 100,
     val edgeSwipeGestures: Boolean = false,
     val lowMemoryMode: Boolean = false,
@@ -70,6 +71,7 @@ class SettingsRepository(private val context: Context) {
         val AUTOPLAY_ALLOWED = booleanPreferencesKey("autoplay_allowed")
         val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
         val EXTERNAL_APP_LAUNCH_MODE = stringPreferencesKey("external_app_launch_mode")
+        val MEDIA_SNIFFER_ENABLED = booleanPreferencesKey("media_sniffer_enabled")
         val PAGE_ZOOM = intPreferencesKey("page_zoom")
         val EDGE_GESTURES = booleanPreferencesKey("edge_gestures")
         val LOW_MEMORY = booleanPreferencesKey("low_memory")
@@ -106,6 +108,7 @@ class SettingsRepository(private val context: Context) {
             autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: false,
             fullscreenOrientation = FullscreenOrientation.fromId(prefs[Keys.FULLSCREEN_ORIENTATION]),
             externalAppLaunchMode = ExternalAppLaunchMode.fromId(prefs[Keys.EXTERNAL_APP_LAUNCH_MODE]),
+            mediaSnifferEnabled = prefs[Keys.MEDIA_SNIFFER_ENABLED] ?: false,
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM] ?: 100).coerceIn(50, 200),
             edgeSwipeGestures = prefs[Keys.EDGE_GESTURES] ?: false,
             lowMemoryMode = prefs[Keys.LOW_MEMORY] ?: false,
@@ -182,6 +185,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.AUTOPLAY_ALLOWED] = next.autoplayAllowed
             prefs[Keys.FULLSCREEN_ORIENTATION] = next.fullscreenOrientation.id
             prefs[Keys.EXTERNAL_APP_LAUNCH_MODE] = next.externalAppLaunchMode.id
+            prefs[Keys.MEDIA_SNIFFER_ENABLED] = next.mediaSnifferEnabled
             prefs[Keys.PAGE_ZOOM] = next.pageZoomPercent.coerceIn(50, 200)
             prefs[Keys.EDGE_GESTURES] = next.edgeSwipeGestures
             prefs[Keys.LOW_MEMORY] = next.lowMemoryMode

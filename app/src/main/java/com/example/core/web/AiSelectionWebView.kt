@@ -8,6 +8,7 @@ import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebView
+import kotlinx.serialization.json.Json
 
 enum class SelectionAction {
     ASK_AI,
@@ -137,17 +138,22 @@ class AiSelectionWebView(
         private const val ID_WEB_SEARCH = 99004
         private const val ID_SHARE_TEXT = 99005
 
+        private val jsStringJson = Json { ignoreUnknownKeys = true }
+
         fun decodeJsString(raw: String?): String {
-            if (raw.isNullOrBlank() || raw == "null") return ""
-            var s = raw.trim()
-            if (s.startsWith("\"") && s.endsWith("\"") && s.length >= 2) {
-                s = s.substring(1, s.length - 1)
+            if (raw.isNullOrBlank() || raw == "null" || raw == "undefined") return ""
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("\"") && trimmed.endsWith("\"") && trimmed.length >= 2) {
+                runCatching { return jsStringJson.decodeFromString<String>(trimmed) }
+                return trimmed.substring(1, trimmed.length - 1)
+                    .replace("\\n", "\n")
+                    .replace("\\r", "\r")
+                    .replace("\\t", "\t")
+                    .replace("\\\"", "\"")
+                    .replace("\\/", "/")
+                    .replace("\\\\", "\\")
             }
-            return s.replace("\\n", "\n")
-                .replace("\\r", "\r")
-                .replace("\\t", "\t")
-                .replace("\\\"", "\"")
-                .replace("\\\\", "\\")
+            return trimmed
         }
     }
 }

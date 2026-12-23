@@ -42,7 +42,25 @@ object BuiltInTranslationProviders {
         builtIn = true
     )
 
-    val all = listOf(google, bing, baidu, yandex)
+    val mymemory = TranslationProvider(
+        id = "mymemory",
+        name = "MyMemory 免费翻译",
+        pageUrlTemplate = "",
+        textUrlTemplate = "https://mymemory.translated.net/en/zh/{text}",
+        languageMap = mapOf("zh" to "zh-CN", "en" to "en", "ja" to "ja", "ko" to "ko"),
+        builtIn = true
+    )
+
+    val ai = TranslationProvider(
+        id = "ai",
+        name = "AI 大模型翻译（使用已配渠道）",
+        pageUrlTemplate = "",
+        textUrlTemplate = "",
+        languageMap = mapOf("zh" to "zh-CN", "en" to "en", "ja" to "ja", "ko" to "ko"),
+        builtIn = true
+    )
+
+    val all = listOf(bing, google, mymemory, ai, baidu, yandex)
 }
 
 object TranslationUrls {
