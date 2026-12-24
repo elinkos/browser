@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -37,15 +38,22 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,8 +96,18 @@ fun BookmarksScreen(
     onOpenUrl: (String) -> Unit
 ) {
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(ui.statusBannerMessage) {
+        val msg = ui.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
 
     var currentFolderId by remember { mutableStateOf(BookmarkEntity.ROOT_ID) }
     var searchQuery by remember { mutableStateOf("") }
@@ -124,6 +142,7 @@ fun BookmarksScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.bookmarks_title)) },
@@ -497,29 +516,36 @@ fun DownloadsScreen(
     onBack: () -> Unit
 ) {
     val records by viewModel.downloads.collectAsStateWithLifecycle()
+    val mtTasks by viewModel.multiThreadDownloads.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var statusMap by remember { mutableStateOf<Map<Long, Pair<String, Int>>>(emptyMap()) }
+    var showNewDownloadDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(records) {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return@LaunchedEffect
         while (true) {
             val next = HashMap<Long, Pair<String, Int>>()
             records.forEach { rec ->
-                val cursor = dm.query(DownloadManager.Query().setFilterById(rec.systemDownloadId))
-                cursor?.use { c ->
-                    if (c.moveToFirst()) {
-                        val st = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                        val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                        val done = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                        val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
-                        val label = when (st) {
-                            DownloadManager.STATUS_SUCCESSFUL -> "已完成"
-                            DownloadManager.STATUS_FAILED -> "失败"
-                            DownloadManager.STATUS_PAUSED -> "已暂停"
-                            else -> "下载中 $pct%"
+                runCatching {
+                    val cursor = dm.query(DownloadManager.Query().setFilterById(rec.systemDownloadId))
+                    cursor?.use { c ->
+                        if (c.moveToFirst()) {
+                            val stIdx = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+                            val totalIdx = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                            val doneIdx = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                            val st = if (stIdx >= 0) c.getInt(stIdx) else -1
+                            val total = if (totalIdx >= 0) c.getLong(totalIdx) else -1L
+                            val done = if (doneIdx >= 0) c.getLong(doneIdx) else 0L
+                            val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
+                            val label = when (st) {
+                                DownloadManager.STATUS_SUCCESSFUL -> "已完成"
+                                DownloadManager.STATUS_FAILED -> "失败"
+                                DownloadManager.STATUS_PAUSED -> "已暂停"
+                                else -> "下载中 $pct%"
+                            }
+                            next[rec.systemDownloadId] = label to pct
                         }
-                        next[rec.systemDownloadId] = label to pct
                     }
                 }
             }
@@ -538,9 +564,14 @@ fun DownloadsScreen(
                     }
                 }
             )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = { showNewDownloadDialog = true }) {
+                Icon(Icons.Default.Add, contentDescription = "新建下载")
+            }
         }
     ) { padding ->
-        if (records.isEmpty()) {
+        if (mtTasks.isEmpty() && records.isEmpty()) {
             EmptyState(Icons.Default.Download, stringResource(R.string.downloads_empty), modifier = Modifier.padding(padding))
         } else {
             LazyColumn(
@@ -548,6 +579,68 @@ fun DownloadsScreen(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                items(mtTasks, key = { "mt_${it.id}" }) { task ->
+                    val isRunning = task.status == com.example.services.capture.DownloadTaskStatus.RUNNING
+                    val isPaused = task.status == com.example.services.capture.DownloadTaskStatus.PAUSED ||
+                        task.status == com.example.services.capture.DownloadTaskStatus.FAILED
+                    val speedText = when {
+                        !isRunning || task.speedBytesPerSec <= 0L -> ""
+                        task.speedBytesPerSec >= 1024L * 1024L -> String.format(Locale.US, " · %.2f MB/s", task.speedBytesPerSec / (1024f * 1024f))
+                        else -> String.format(Locale.US, " · %d KB/s", task.speedBytesPerSec / 1024L)
+                    }
+                    Surface(
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(task.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val sizeLabel = if (task.totalBytes > 0) {
+                                        String.format(Locale.US, "%.1f/%.1f MB", task.downloadedBytes / (1024f * 1024f), task.totalBytes / (1024f * 1024f))
+                                    } else {
+                                        String.format(Locale.US, "%.1f MB", task.downloadedBytes / (1024f * 1024f))
+                                    }
+                                    Text(
+                                        text = "${task.status.labelZh} (${task.threadCount}线程) · $sizeLabel$speedText",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (isRunning) {
+                                    IconButton(onClick = { viewModel.runtime.multiThreadDownloader.pauseTask(task.id) }) {
+                                        Icon(Icons.Default.Pause, contentDescription = "暂停")
+                                    }
+                                } else if (isPaused) {
+                                    IconButton(onClick = { viewModel.runtime.multiThreadDownloader.startTask(task.id) }) {
+                                        Icon(Icons.Default.PlayArrow, contentDescription = "继续")
+                                    }
+                                }
+                                IconButton(onClick = { viewModel.runtime.multiThreadDownloader.removeTask(task.id) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            if (task.totalBytes > 0 && task.status != com.example.services.capture.DownloadTaskStatus.COMPLETED) {
+                                LinearProgressIndicator(
+                                    progress = { task.progressPercent / 100f },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            task.errorMessage?.let { err ->
+                                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            }
+                            if (task.savedLocation.isNotBlank()) {
+                                Text("已保存：${task.savedLocation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                }
+
                 items(records, key = { it.systemDownloadId }) { item ->
                     val statusText = statusMap[item.systemDownloadId]?.first ?: "已入队"
                     Row(
@@ -585,6 +678,63 @@ fun DownloadsScreen(
                 }
             }
         }
+    }
+
+    if (showNewDownloadDialog) {
+        var urlInput by remember { mutableStateOf("") }
+        var nameInput by remember { mutableStateOf("") }
+        var threads by remember { mutableStateOf(4) }
+        AlertDialog(
+            onDismissRequest = { showNewDownloadDialog = false },
+            title = { Text("新建多线程下载") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = urlInput,
+                        onValueChange = { urlInput = it },
+                        label = { Text("下载链接 (支持 http / https / thunder://)") },
+                        placeholder = { Text("粘贴直链或迅雷链接") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = nameInput,
+                        onValueChange = { nameInput = it },
+                        label = { Text("文件名（可选）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("线程：", style = MaterialTheme.typography.labelMedium)
+                        listOf(1, 2, 4, 8).forEach { t ->
+                            FilterChip(
+                                selected = threads == t,
+                                onClick = { threads = t },
+                                label = { Text("${t}x") }
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val created = viewModel.runtime.multiThreadDownloader.enqueue(
+                        rawUrl = urlInput,
+                        overrideFileName = nameInput,
+                        threads = threads
+                    )
+                    if (created == null) {
+                        viewModel.showBanner("暂不支持直接解析此链接，仅支持 http / https / thunder://")
+                    }
+                    showNewDownloadDialog = false
+                }) { Text("开始下载") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewDownloadDialog = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

@@ -22,6 +22,7 @@ import com.example.data.repository.TranslationProviderRepository
 import com.example.data.repository.UserscriptRepository
 import com.example.data.room.CsciDatabase
 import com.example.services.ai.AiChatClient
+import com.example.services.capture.MultiThreadDownloader
 import com.example.services.sync.SyncCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +64,7 @@ class BrowserAppRuntime(context: Context) {
     )
 
     val aiClient = AiChatClient()
+    val multiThreadDownloader = MultiThreadDownloader(appContext)
     val syncCoordinator = SyncCoordinator(syncConfigRepo, bookmarkRepo, historyRepo)
 
     @Volatile

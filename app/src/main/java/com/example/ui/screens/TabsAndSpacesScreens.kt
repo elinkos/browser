@@ -52,11 +52,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +105,15 @@ fun TabsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showCloseAllConfirm by remember { mutableStateOf(false) }
     var groupTargetTab by remember { mutableStateOf<BrowserTab?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(ui.statusBannerMessage) {
+        val msg = ui.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
 
     val filteredTabs = remember(ui.tabs, searchQuery) {
         if (searchQuery.isBlank()) ui.tabs
@@ -112,6 +124,7 @@ fun TabsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.tabs_title, ui.tabs.size)) },
@@ -401,7 +414,7 @@ fun SpacesScreen(
             )
         },
         floatingActionButton = {
-            if (multiProfileOk && spacesState.spaces.size < SpaceData.MAX_SPACES) {
+            if (spacesState.spaces.size < SpaceData.MAX_SPACES) {
                 FloatingActionButton(
                     onClick = { showCreateDialog = true },
                     modifier = Modifier.testTag("fab_create_space")
@@ -427,9 +440,9 @@ fun SpacesScreen(
                 ) {
                     Text(
                         text = if (multiProfileOk) {
-                            "提示：每个空间拥有独立 WebView Profile、设备指纹、历史、脚本与专属搜索引擎（保留系统时区以避免登录异常）。"
+                            "提示：每个空间拥有独立 WebView Profile（Cookie 与登录隔离）、设备指纹、历史、脚本与专属搜索引擎。"
                         } else {
-                            stringResource(R.string.spaces_multi_profile_unsupported)
+                            "当前系统 WebView 不支持 Multi-Profile，但你仍可创建多个空间来隔离标签页、历史记录、搜索引擎、脚本与设备指纹（Cookie 与登录态会共享）。"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

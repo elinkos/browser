@@ -386,8 +386,9 @@ class WebRuntimeRegistry(
             databaseEnabled = true
             allowFileAccess = false
             allowContentAccess = false
-            setSupportMultipleWindows(true)
+            setSupportMultipleWindows(false)
             javaScriptCanOpenWindowsAutomatically = false
+            cacheMode = WebSettings.LOAD_DEFAULT
             builtInZoomControls = true
             displayZoomControls = false
             useWideViewPort = true
@@ -396,6 +397,7 @@ class WebRuntimeRegistry(
                 safeBrowsingEnabled = settings.safeBrowsingEnabled
             }
         }
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
 
         applyRuntimeSettings(webView, space, isIncognito, desktopMode, settings, siteSettings)
 
@@ -483,7 +485,13 @@ class WebRuntimeRegistry(
                     )
                     if (blocked) {
                         listener.onAdBlocked(tabId)
-                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                        val lowerPath = request.url.path?.lowercase().orEmpty()
+                        val mime = when {
+                            lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> "application/javascript"
+                            lowerPath.endsWith(".css") -> "text/css"
+                            else -> "text/plain"
+                        }
+                        return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
                 }
                 return super.shouldInterceptRequest(view, request)

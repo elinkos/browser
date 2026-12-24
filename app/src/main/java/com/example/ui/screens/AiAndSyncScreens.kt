@@ -463,6 +463,19 @@ fun SyncScreen(
                     Text(it, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
                 }
             }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "微软 OneDrive 提示：直接调用 OneDrive 官方 API 需在 Azure 注册个人应用 Client ID；如需立即使用，可通过 Alist / rclone 将 OneDrive 挂载为 WebDAV 地址后在此同步。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
         }
     }
 }

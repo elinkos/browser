@@ -6,15 +6,13 @@ import com.example.ui.TranslationMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -32,16 +30,24 @@ data class ExtractionResult(
     val remaining: Int = 0
 )
 
+data class TranslationBatchOutcome(
+    val translations: Map<Int, String>,
+    val usedEngineLabel: String
+)
+
 object InPageTranslator {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(22, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    @Volatile private var cachedEdgeToken: String = ""
-    @Volatile private var cachedEdgeTokenAtMs: Long = 0L
+    @Volatile private var bingIg: String = ""
+    @Volatile private var bingIid: String = "translator.5028"
+    @Volatile private var bingKey: String = ""
+    @Volatile private var bingToken: String = ""
+    @Volatile private var bingSessionAtMs: Long = 0L
 
     fun targetLanguageCode(providerId: String = "bing"): String {
         val lang = Locale.getDefault().language.lowercase()
@@ -53,10 +59,6 @@ object InPageTranslator {
         } else lang
     }
 
-    /**
-     * Viewport-first immersive extraction: finds visible readable text blocks,
-     * skips already-translated nodes, sorts on-screen nodes first for instant UX.
-     */
     fun buildExtractSegmentsJs(maxBatch: Int = 36): String {
         val targetIsZh = targetLanguageCode("google").startsWith("zh")
         return """
@@ -164,87 +166,160 @@ object InPageTranslator {
         aiClient: AiChatClient,
         aiProvider: AiProviderConfig,
         aiConfigured: Boolean
-    ): Result<Map<Int, String>> {
-        if (segments.isEmpty()) return Result.success(emptyMap())
-        return when (providerId) {
-            "ai" -> {
-                if (!aiConfigured) {
-                    Result.failure(IllegalStateException("请先在「设置 → AI 助手」开启并配置渠道"))
-                } else {
-                    translateBatchWithAi(aiClient, aiProvider, segments, targetLanguageCode("google"))
-                }
-            }
-            "google" -> translateBatchWithGoogle(segments, targetLanguageCode("google"))
-            "mymemory" -> translateBatchWithMyMemory(segments, targetLanguageCode("mymemory"))
-            else -> {
-                // "bing", "baidu", "yandex", custom URL fallback -> fast direct Microsoft Edge batch translation
-                translateBatchWithBingEdge(segments, targetLanguageCode("bing"))
+    ): Result<TranslationBatchOutcome> {
+        if (segments.isEmpty()) return Result.success(TranslationBatchOutcome(emptyMap(), ""))
+
+        if (providerId == "ai") {
+            return if (!aiConfigured) {
+                Result.failure(IllegalStateException("请先在「设置 → AI 助手」开启并配置渠道"))
+            } else {
+                translateBatchWithAi(aiClient, aiProvider, segments, targetLanguageCode("google"))
+                    .map { TranslationBatchOutcome(it, "AI (${aiProvider.name})") }
             }
         }
+
+        val order = when (providerId) {
+            "google" -> listOf("google", "bing", "mymemory")
+            "mymemory" -> listOf("mymemory", "bing", "google")
+            else -> listOf("bing", "mymemory", "google")
+        }
+
+        var lastError: Throwable? = null
+        for (engine in order) {
+            val res = when (engine) {
+                "bing" -> translateBatchWithBingWeb(segments, targetLanguageCode("bing"))
+                "google" -> translateBatchWithGoogle(segments, targetLanguageCode("google"))
+                else -> translateBatchWithMyMemory(segments, targetLanguageCode("mymemory"))
+            }
+            if (res.isSuccess && res.getOrNull()?.isNotEmpty() == true) {
+                val label = when (engine) {
+                    "bing" -> "微软翻译"
+                    "google" -> "Google"
+                    else -> "MyMemory"
+                }
+                return Result.success(TranslationBatchOutcome(res.getOrThrow(), label))
+            }
+            lastError = res.exceptionOrNull()
+        }
+
+        // Last resort: if user has AI configured, fall back seamlessly!
+        if (aiConfigured) {
+            val aiRes = translateBatchWithAi(aiClient, aiProvider, segments, targetLanguageCode("google"))
+            if (aiRes.isSuccess && aiRes.getOrNull()?.isNotEmpty() == true) {
+                return Result.success(TranslationBatchOutcome(aiRes.getOrThrow(), "AI 回退"))
+            }
+        }
+
+        return Result.failure(lastError ?: IllegalStateException("所有翻译通道均暂不可用，请检查网络或配置 AI 渠道"))
     }
 
     /**
-     * Free anonymous Microsoft Edge Translator endpoint — works reliably in mainland China & globally,
-     * supports real batch JSON arrays (fast!).
+     * Direct Bing CN web translator (cn.bing.com/translator + ttranslatev3).
+     * Works natively in mainland China without the deprecated edge.microsoft.com/translate/auth (404).
      */
-    private suspend fun translateBatchWithBingEdge(
+    private suspend fun translateBatchWithBingWeb(
         segments: List<TranslatableSegment>,
         targetLang: String
     ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val token = getEdgeAuthToken()
-            @Serializable
-            data class TextObj(val Text: String)
-
-            val payload = json.encodeToString(segments.map { TextObj(it.text) })
-            val url = "https://api-edge.cognitive.microsofttranslator.com/translate?from=&to=$targetLang&api-version=3.0&includeSentenceLength=false"
+            ensureBingSession()
+            val result = LinkedHashMap<Int, String>()
+            val joined = segments.joinToString("\n[[CSCI_SEP]]\n") { it.text }
+            val form = FormBody.Builder()
+                .add("fromLang", "auto-detect")
+                .add("to", targetLang)
+                .add("text", joined)
+                .add("token", bingToken)
+                .add("key", bingKey)
+                .build()
+            val url = "https://cn.bing.com/ttranslatev3?isVertical=1&IG=$bingIg&IID=$bingIid"
             val req = Request.Builder()
                 .url(url)
-                .header("Authorization", "Bearer $token")
-                .header("Content-Type", "application/json; charset=utf-8")
-                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .header("User-Agent", DESKTOP_EDGE_UA)
+                .header("Referer", "https://cn.bing.com/translator")
+                .post(form)
                 .build()
             httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
-                    if (resp.code == 401 || resp.code == 403) {
-                        cachedEdgeToken = ""
-                        cachedEdgeTokenAtMs = 0L
-                    }
+                    bingSessionAtMs = 0L
                     error("微软翻译 HTTP ${resp.code}")
                 }
                 val body = resp.body?.string().orEmpty()
                 val arr = json.parseToJsonElement(body).jsonArray
-                val result = LinkedHashMap<Int, String>()
-                segments.forEachIndexed { idx, seg ->
-                    val tr = arr.getOrNull(idx)
-                        ?.jsonObject?.get("translations")
-                        ?.jsonArray?.firstOrNull()
-                        ?.jsonObject?.get("text")
-                        ?.jsonPrimitive?.content
-                    if (!tr.isNullOrBlank()) result[seg.id] = tr.trim()
+                val fullText = arr.firstOrNull()
+                    ?.jsonObject?.get("translations")
+                    ?.jsonArray?.firstOrNull()
+                    ?.jsonObject?.get("text")
+                    ?.jsonPrimitive?.content.orEmpty()
+                if (fullText.isBlank()) {
+                    bingSessionAtMs = 0L
+                    error("微软翻译返回为空")
+                }
+                val parts = fullText.split(Regex("""\s*\[\[CSCI_SEP]]\s*"""))
+                if (parts.size == segments.size) {
+                    segments.forEachIndexed { idx, seg ->
+                        val tr = parts[idx].trim()
+                        if (tr.isNotBlank()) result[seg.id] = tr
+                    }
+                } else {
+                    // Fallback per-segment if delimiter got reformatted
+                    for (seg in segments) {
+                        val singleForm = FormBody.Builder()
+                            .add("fromLang", "auto-detect")
+                            .add("to", targetLang)
+                            .add("text", seg.text)
+                            .add("token", bingToken)
+                            .add("key", bingKey)
+                            .build()
+                        val sReq = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", DESKTOP_EDGE_UA)
+                            .header("Referer", "https://cn.bing.com/translator")
+                            .post(singleForm)
+                            .build()
+                        httpClient.newCall(sReq).execute().use { sr ->
+                            if (sr.isSuccessful) {
+                                val sBody = sr.body?.string().orEmpty()
+                                val sArr = json.parseToJsonElement(sBody).jsonArray
+                                val tr = sArr.firstOrNull()
+                                    ?.jsonObject?.get("translations")
+                                    ?.jsonArray?.firstOrNull()
+                                    ?.jsonObject?.get("text")
+                                    ?.jsonPrimitive?.content.orEmpty().trim()
+                                if (tr.isNotBlank()) result[seg.id] = tr
+                            }
+                        }
+                    }
                 }
                 result
             }
         }
     }
 
-    private fun getEdgeAuthToken(): String {
+    private fun ensureBingSession() {
         val now = System.currentTimeMillis()
-        if (cachedEdgeToken.isNotBlank() && now - cachedEdgeTokenAtMs < 6 * 60 * 1000L) {
-            return cachedEdgeToken
+        if (bingToken.isNotBlank() && bingKey.isNotBlank() && bingIg.isNotBlank() && now - bingSessionAtMs < 12 * 60 * 1000L) {
+            return
         }
         val req = Request.Builder()
-            .url("https://edge.microsoft.com/translate/auth")
-            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0")
+            .url("https://cn.bing.com/translator")
+            .header("User-Agent", DESKTOP_EDGE_UA)
             .get()
             .build()
         httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) error("获取微软翻译令牌失败 HTTP ${resp.code}")
-            val token = resp.body?.string().orEmpty().trim()
-            if (token.isBlank()) error("微软翻译令牌为空")
-            cachedEdgeToken = token
-            cachedEdgeTokenAtMs = now
-            return token
+            if (!resp.isSuccessful) error("获取微软翻译会话失败 HTTP ${resp.code}")
+            val html = resp.body?.string().orEmpty()
+            val ig = Regex("""IG:"([A-Za-z0-9]+)"""").find(html)?.groupValues?.get(1).orEmpty()
+            val iid = Regex("""data-iid="([^"]+)"""").find(html)?.groupValues?.get(1).orEmpty().ifBlank { "translator.5028" }
+            val paramsMatch = Regex("""params_AbusePreventionHelper\s*=\s*\[(\d+),"([^"]+)"""").find(html)
+            if (paramsMatch == null || ig.isBlank()) {
+                error("微软翻译会话解析失败")
+            }
+            bingIg = ig
+            bingIid = iid
+            bingKey = paramsMatch.groupValues[1]
+            bingToken = paramsMatch.groupValues[2]
+            bingSessionAtMs = now
         }
     }
 
@@ -296,7 +371,9 @@ object InPageTranslator {
                     val body = resp.body?.string().orEmpty()
                     val obj = json.parseToJsonElement(body).jsonObject
                     val tr = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.content.orEmpty().trim()
-                    if (tr.isNotBlank()) result[seg.id] = tr
+                    if (tr.isNotBlank() && !tr.startsWith("MYMEMORY WARNING", true)) {
+                        result[seg.id] = tr
+                    }
                 }
             }
             result
@@ -337,4 +414,7 @@ object InPageTranslator {
             .replace("\u2028", "")
             .replace("\u2029", "")
     }
+
+    private const val DESKTOP_EDGE_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
 }

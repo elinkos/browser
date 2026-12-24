@@ -119,35 +119,39 @@ object PageCaptureService {
     }
 
     fun printWebPage(context: Context, webView: WebView, title: String) {
-        val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
-        val jobName = title.ifBlank { context.getString(R.string.app_name) }
-        val adapter = webView.createPrintDocumentAdapter(jobName)
-        printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        runCatching {
+            val printManager = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
+            val jobName = title.ifBlank { context.getString(R.string.app_name) }
+            val adapter = webView.createPrintDocumentAdapter(jobName)
+            printManager.print(jobName, adapter, PrintAttributes.Builder().build())
+        }
     }
 
     fun pinShortcutToHomeScreen(context: Context, url: String, title: String, favicon: Bitmap?): Boolean {
-        val cleanTitle = title.ifBlank { UrlUtils.extractHost(url).ifBlank { url } }
-        val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)).apply {
-            setPackage(context.packageName)
-        }
-        val icon = if (favicon != null) {
-            IconCompat.createWithBitmap(favicon)
-        } else {
-            IconCompat.createWithResource(context, R.mipmap.ic_launcher)
-        }
-        val shortcut = ShortcutInfoCompat.Builder(context, "pin_${url.hashCode()}")
-            .setShortLabel(cleanTitle.take(24))
-            .setLongLabel(cleanTitle.take(48))
-            .setIcon(icon)
-            .setIntent(intent)
-            .build()
-        return if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
-            ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
-            true
-        } else {
-            ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
-            false
-        }
+        return runCatching {
+            val cleanTitle = title.ifBlank { UrlUtils.extractHost(url).ifBlank { url } }
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                setPackage(context.packageName)
+            }
+            val icon = if (favicon != null && !favicon.isRecycled) {
+                IconCompat.createWithBitmap(favicon)
+            } else {
+                IconCompat.createWithResource(context, R.mipmap.ic_launcher)
+            }
+            val shortcut = ShortcutInfoCompat.Builder(context, "pin_${url.hashCode()}")
+                .setShortLabel(cleanTitle.take(24))
+                .setLongLabel(cleanTitle.take(48))
+                .setIcon(icon)
+                .setIntent(intent)
+                .build()
+            if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+                ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+                true
+            } else {
+                ShortcutManagerCompat.pushDynamicShortcut(context, shortcut)
+                false
+            }
+        }.getOrDefault(false)
     }
 
     fun enqueueSystemDownload(

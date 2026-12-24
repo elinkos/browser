@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -139,7 +140,8 @@ fun BrowserShellScreen(
     onNavigateReadingList: () -> Unit,
     onNavigateUserscripts: () -> Unit,
     onNavigateSettings: () -> Unit,
-    onNavigateAdBlock: () -> Unit
+    onNavigateAdBlock: () -> Unit,
+    onNavigateScanQr: () -> Unit = {}
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -316,7 +318,8 @@ fun BrowserShellScreen(
                             onDeleteShortcut = { id -> scope.launch { viewModel.runtime.shortcutRepo.deleteShortcut(id) } },
                             onAddShortcutClick = { showAddShortcutDialog = true },
                             onSpaceClick = onNavigateSpaces,
-                            onSpeedReadOrAi = { viewModel.openAiSheet() }
+                            onSpeedReadOrAi = { viewModel.openAiSheet() },
+                            onScanQr = onNavigateScanQr
                         )
                     } else {
                         WebViewContainer(
@@ -491,6 +494,7 @@ fun BrowserShellScreen(
                 showMediaSnifferSheet = true
                 if (settings.mediaSnifferEnabled) viewModel.rescanMediaInActiveTab()
             },
+            onScanQr = onNavigateScanQr,
             onSaveOffline = viewModel::saveOfflinePage,
             onSaveReadingList = viewModel::saveToReadingList,
             onScreenshot = viewModel::captureScreenshot,
@@ -706,7 +710,8 @@ private fun BrowserHomeContent(
     onDeleteShortcut: (String) -> Unit,
     onAddShortcutClick: () -> Unit,
     onSpaceClick: () -> Unit,
-    onSpeedReadOrAi: () -> Unit
+    onSpeedReadOrAi: () -> Unit,
+    onScanQr: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -854,8 +859,16 @@ private fun BrowserHomeContent(
                 Text(
                     text = stringResource(R.string.home_search_hint),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
+                IconButton(onClick = onScanQr) {
+                    Icon(
+                        imageVector = Icons.Default.QrCodeScanner,
+                        contentDescription = "扫一扫",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
 
@@ -959,6 +972,7 @@ private fun WebViewContainer(
                         targetWebView,
                         FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     )
+                    host.requestLayout()
                 }
             },
             modifier = Modifier.fillMaxSize()

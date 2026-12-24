@@ -4,22 +4,19 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Pure-alpha twin-page outline for crisp Android 13+ monochrome themed icons -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M41,30 L69,30 Q75,30 75,36 L75,64 Q75,68 71,68 L67,68"
-        android:strokeWidth="4.5"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M36,38 L61,38 Q67,38 67,44 L67,72 Q67,78 61,78 L39,78 Q33,78 33,72 L33,44 Q33,38 36,38 Z"
-        android:strokeWidth="4.5"
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
+        android:strokeWidth="4.6"
         android:strokeColor="#FFFFFF" />
     <path
         android:fillColor="#00000000"
-        android:pathData="M42,52 L57,52 M42,62 L52,62"
-        android:strokeWidth="4"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round" />
+        android:pathData="M54,28 C42,28 40,40 40,54 C40,68 42,80 54,80 C66,80 68,68 68,54 C68,40 66,28 54,28 Z"
+        android:strokeWidth="3.8"
+        android:strokeColor="#FFFFFF" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M29,54 L79,54"
+        android:strokeWidth="3.8"
+        android:strokeColor="#FFFFFF" />
 </vector>

@@ -341,19 +341,19 @@ fun BrowserAddressBar(
     val context = LocalContext.current
     val focusRequester = remember { FocusRequester() }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
+    var wasEditing by remember { mutableStateOf(false) }
 
     LaunchedEffect(input, isEditing) {
         if (!isEditing) {
             textFieldValue = TextFieldValue(input, TextRange(input.length))
-        } else if (textFieldValue.text != input) {
-            textFieldValue = TextFieldValue(input, TextRange(input.length))
-        }
-    }
-
-    LaunchedEffect(isEditing) {
-        if (isEditing) {
-            runCatching { focusRequester.requestFocus() }
+            wasEditing = false
+        } else if (!wasEditing) {
+            // Only select-all once on entering edit mode; never clobber cursor movement while editing!
+            wasEditing = true
             textFieldValue = TextFieldValue(input, TextRange(0, input.length))
+            runCatching { focusRequester.requestFocus() }
+        } else if (textFieldValue.text != input && input.isEmpty()) {
+            textFieldValue = TextFieldValue("", TextRange.Zero)
         }
     }
 
@@ -464,9 +464,6 @@ fun BrowserAddressBar(
                         .padding(vertical = 12.dp, horizontal = 4.dp)
                         .testTag("address_input")
                         .onFocusChanged { state ->
-                            if (state.isFocused && !isEditing) {
-                                textFieldValue = TextFieldValue(input, TextRange(0, input.length))
-                            }
                             onFocusChange(state.isFocused)
                         },
                     decorationBox = { inner ->

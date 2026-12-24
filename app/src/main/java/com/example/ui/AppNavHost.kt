@@ -15,6 +15,7 @@ import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.PermissionsScreen
+import com.example.ui.screens.QrScannerScreen
 import com.example.ui.screens.ReadingListScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SpacesScreen
@@ -37,6 +38,7 @@ import kotlinx.serialization.Serializable
 @Serializable object RouteAiSettings
 @Serializable object RoutePermissions
 @Serializable object RouteAdBlock
+@Serializable object RouteQrScanner
 
 @Composable
 fun AppNavHost(
@@ -66,7 +68,8 @@ fun AppNavHost(
                 onNavigateReadingList = { navController.navigate(RouteReadingList) },
                 onNavigateUserscripts = { navController.navigate(RouteUserscripts) },
                 onNavigateSettings = { navController.navigate(RouteSettings) },
-                onNavigateAdBlock = { navController.navigate(RouteAdBlock) }
+                onNavigateAdBlock = { navController.navigate(RouteAdBlock) },
+                onNavigateScanQr = { navController.navigate(RouteQrScanner) }
             )
         }
         composable<RouteTabs> {
@@ -148,6 +151,14 @@ fun AppNavHost(
             AdBlockScreen(
                 viewModel = viewModel,
                 onBack = { navController.popBackStack() }
+            )
+        }
+        composable<RouteQrScanner> {
+            QrScannerScreen(
+                onBack = { navController.popBackStack() },
+                onResultUrl = { url -> viewModel.createNewTab(url, select = true) },
+                onResultSearch = { q -> viewModel.submitAddressInput(q, forceSearch = true) },
+                onShowBanner = { msg -> viewModel.showBanner(msg) }
             )
         }
     }

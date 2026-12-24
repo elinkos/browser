@@ -4,20 +4,22 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimalist original "思页" mark: twin layered rounded book/page sheets subtly offset -->
-    <!-- Back page (soft translucent white) -->
+    <!-- Unmistakably browser, ultra-minimal: crisp globe sphere with clean latitude/longitude arcs -->
     <path
-        android:fillColor="#66FFFFFF"
-        android:pathData="M41,30 L69,30 Q75,30 75,36 L75,66 Q75,70 71,70 L41,70 Q37,70 37,66 L37,34 Q37,30 41,30 Z" />
-    <!-- Front page (crisp pure white, clean corner notch evoking a turning page) -->
+        android:fillColor="#00000000"
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
+        android:strokeWidth="4.6"
+        android:strokeColor="#FFFFFF" />
+    <!-- Vertical central meridian ellipse -->
     <path
-        android:fillColor="#FFFFFF"
-        android:pathData="M35,38 L61,38 Q67,38 67,44 L67,72 Q67,78 61,78 L39,78 Q33,78 33,72 L33,40 Q33,38 35,38 Z" />
-    <!-- Minimal accent bar inside front page (reading line / thought bookmark) -->
+        android:fillColor="#00000000"
+        android:pathData="M54,28 C42,28 40,40 40,54 C40,68 42,80 54,80 C66,80 68,68 68,54 C68,40 66,28 54,28 Z"
+        android:strokeWidth="3.8"
+        android:strokeColor="#FFFFFF" />
+    <!-- Crisp equator line -->
     <path
-        android:fillColor="#114C52"
-        android:pathData="M42,50 L56,50 Q58,50 58,52 L58,53 Q58,55 56,55 L42,55 Q40,55 40,53 L40,52 Q40,50 42,50 Z" />
-    <path
-        android:fillColor="#114C52"
-        android:pathData="M42,60 L51,60 Q53,60 53,62 L53,63 Q53,65 51,65 L42,65 Q40,65 40,63 L40,62 Q40,60 42,60 Z" />
+        android:fillColor="#00000000"
+        android:pathData="M29,54 L79,54"
+        android:strokeWidth="3.8"
+        android:strokeColor="#FFFFFF" />
 </vector>

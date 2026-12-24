@@ -52,9 +52,22 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.StartActivityForResult()
     ) { /* Role status automatically reflects in Settings */ }
 
+    private val audioPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            startVoiceIntentInternal()
+        } else {
+            viewModel.showBanner("需要麦克风权限才能使用语音搜索")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            window.decorView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
+        }
         handleIncomingIntent(intent)
 
         setContent {
@@ -250,21 +263,45 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun launchVoiceSearch() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        val hasAudio = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudio) {
+            audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        startVoiceIntentInternal()
+    }
+
+    private fun startVoiceIntentInternal() {
+        val speechIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         }
-        runCatching { voiceLauncher.launch(intent) }.onFailure {
-            viewModel.showBanner("设备未安装语音识别服务")
+        val started = runCatching {
+            voiceLauncher.launch(speechIntent)
+            true
+        }.getOrDefault(false)
+        if (!started) {
+            val webSearchFallback = Intent(Intent.ACTION_WEB_SEARCH)
+            val fallbackStarted = runCatching {
+                startActivity(webSearchFallback)
+                true
+            }.getOrDefault(false)
+            if (!fallbackStarted) {
+                viewModel.showBanner("当前系统未安装语音识别引擎（可在系统设置或安装讯飞/Google 语音组件后使用）")
+            }
         }
     }
 
     private fun requestDefaultBrowserRole() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val rm = getSystemService(RoleManager::class.java)
-            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
-                roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
-            } else {
-                viewModel.showBanner("已是默认浏览器或系统暂不支持角色切换")
+            runCatching {
+                val rm = getSystemService(RoleManager::class.java)
+                if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+                    roleLauncher.launch(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER))
+                } else {
+                    viewModel.showBanner("已是默认浏览器或系统暂不支持角色切换")
+                }
+            }.onFailure {
+                viewModel.showBanner("当前系统暂不支持一键设为默认浏览器，请前往系统设置手动修改")
             }
         }
     }

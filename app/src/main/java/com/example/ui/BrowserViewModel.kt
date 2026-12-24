@@ -105,6 +105,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val downloads = runtime.downloadRepo.records
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val multiThreadDownloads = runtime.multiThreadDownloader.tasks
+
     val syncConfig = runtime.syncConfigRepo.config
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.common.SyncConfig())
 
@@ -828,11 +830,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                 aiProvider = aiSettings.value.activeProvider,
                                 aiConfigured = aiCfg
                             )
-                            res.onSuccess { map ->
-                                map.forEach { (id, tr) ->
+                            res.onSuccess { outcome ->
+                                outcome.translations.forEach { (id, tr) ->
                                     results[id] = tr
                                     withContext(Dispatchers.Main) {
                                         wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
+                                    }
+                                }
+                                if (outcome.usedEngineLabel.isNotBlank()) {
+                                    _uiState.update {
+                                        it.copy(translationState = it.translationState.copy(engineLabel = outcome.usedEngineLabel))
                                     }
                                 }
                             }.onFailure { err ->
@@ -980,12 +987,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             rawUrl
         }
         val text = if (title.isNotBlank()) "$title\n$finalUrl" else finalUrl
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, text)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, text)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "分享").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            showBanner("当前设备无法唤起分享菜单")
         }
-        context.startActivity(Intent.createChooser(intent, "分享").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     fun setVideoPlaybackSpeed(speed: Float) {
@@ -1521,9 +1532,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun confirmPendingDownload(customFileName: String) {
         val pending = _uiState.value.pendingDownload ?: return
         _uiState.update { it.copy(pendingDownload = null) }
+        val resolvedUrl = runtime.multiThreadDownloader.parseDownloadUrl(pending.url)
+        if (resolvedUrl.startsWith("http://", true) || resolvedUrl.startsWith("https://", true)) {
+            val task = runtime.multiThreadDownloader.enqueue(
+                rawUrl = resolvedUrl,
+                overrideFileName = customFileName,
+                mimeType = pending.mimeType,
+                threads = 4
+            )
+            if (task != null) {
+                showBanner("已开启多线程下载：${task.fileName}")
+                return
+            }
+        }
         val enqueued = PageCaptureService.enqueueSystemDownload(
             context = getApplication(),
-            url = pending.url,
+            url = resolvedUrl,
             userAgent = pending.userAgent,
             contentDisposition = pending.contentDisposition,
             mimeType = pending.mimeType,
@@ -1531,11 +1555,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         )
         if (enqueued != null) {
             viewModelScope.launch {
-                runtime.downloadRepo.addRecord(enqueued.first, pending.url, enqueued.second, pending.mimeType)
+                runtime.downloadRepo.addRecord(enqueued.first, resolvedUrl, enqueued.second, pending.mimeType)
             }
             showBanner("开始下载：${enqueued.second}")
         } else {
-            showBanner("无法启动下载任务")
+            showBanner("无法启动下载任务（请检查链接协议或应用）")
         }
     }
 

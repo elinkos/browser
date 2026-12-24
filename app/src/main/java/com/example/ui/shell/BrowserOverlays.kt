@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SaveAlt
@@ -86,6 +87,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -156,6 +158,7 @@ fun BrowserMenuSheet(
     onToggleDesktop: () -> Unit,
     onToggleLandscape: () -> Unit = {},
     onOpenMediaSniffer: () -> Unit = {},
+    onScanQr: () -> Unit = {},
     onSaveOffline: () -> Unit,
     onSaveReadingList: () -> Unit,
     onScreenshot: () -> Unit,
@@ -178,6 +181,7 @@ fun BrowserMenuSheet(
         add(MenuTileItem("adblock", stringResource(R.string.menu_adblock), Icons.Default.Shield) { onDismiss(); onAdBlock() })
         add(MenuTileItem("scripts", stringResource(R.string.menu_userscripts), Icons.Default.Extension) { onDismiss(); onUserscripts() })
         add(MenuTileItem("ai", stringResource(R.string.menu_ai_assistant), Icons.Default.AutoAwesome) { onDismiss(); onAiChat() })
+        add(MenuTileItem("scan", "扫一扫", Icons.Default.QrCodeScanner) { onDismiss(); onScanQr() })
         if (!isHome) {
             add(MenuTileItem("reader", stringResource(R.string.menu_reader_mode), Icons.AutoMirrored.Filled.MenuBook) { onDismiss(); onReaderMode() })
             add(MenuTileItem("find", stringResource(R.string.menu_find_in_page), Icons.Default.FindInPage) { onDismiss(); onFindInPage() })
@@ -208,70 +212,81 @@ fun BrowserMenuSheet(
         add(MenuTileItem("settings", stringResource(R.string.menu_settings), Icons.Default.Settings) { onDismiss(); onSettings() })
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 82.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            items(tiles, key = { it.id }) { tile ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (tile.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = if (tile.highlighted) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = tile.onClick)
-                        .testTag("menu_tile_${tile.id}")
+            tiles.chunked(4).forEach { rowTiles ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        if (tile.highlighted) {
-                            Icon(
-                                imageVector = Icons.Default.Check,
-                                contentDescription = "已选中",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(6.dp)
-                                    .size(13.dp)
-                            )
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
+                    rowTiles.forEach { tile ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (tile.highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = if (tile.highlighted) null else BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp, horizontal = 6.dp)
+                                .weight(1f)
+                                .clickable(onClick = tile.onClick)
+                                .testTag("menu_tile_${tile.id}")
                         ) {
-                            Icon(
-                                imageVector = tile.icon,
-                                contentDescription = tile.label,
-                                tint = if (tile.highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = tile.badge?.let { "${tile.label} ($it)" } ?: tile.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = if (tile.highlighted) FontWeight.Bold else FontWeight.Normal,
-                                color = if (tile.highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
-                            )
+                            Box(modifier = Modifier.fillMaxWidth()) {
+                                if (tile.highlighted) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "已选中",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(5.dp)
+                                            .size(12.dp)
+                                    )
+                                }
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 12.dp, horizontal = 4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = tile.icon,
+                                        contentDescription = tile.label,
+                                        tint = if (tile.highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = tile.badge?.let { "${tile.label}($it)" } ?: tile.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (tile.highlighted) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (tile.highlighted) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
                         }
+                    }
+                    repeat(4 - rowTiles.size) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
         }
-        Spacer(Modifier.height(12.dp))
     }
 }
 

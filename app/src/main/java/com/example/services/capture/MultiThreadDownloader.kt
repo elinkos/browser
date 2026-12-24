@@ -1,0 +1,332 @@
+package com.example.services.capture
+
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.URLUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+
+enum class DownloadTaskStatus(val labelZh: String) {
+    PENDING("等待中"),
+    RUNNING("下载中"),
+    PAUSED("已暂停"),
+    COMPLETED("已完成"),
+    FAILED("失败")
+}
+
+data class MultiThreadDownloadTask(
+    val id: String = UUID.randomUUID().toString(),
+    val url: String,
+    val fileName: String,
+    val mimeType: String = "",
+    val threadCount: Int = 4,
+    val totalBytes: Long = -1L,
+    val downloadedBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val supportsRange: Boolean = false,
+    val status: DownloadTaskStatus = DownloadTaskStatus.PENDING,
+    val errorMessage: String? = null,
+    val savedLocation: String = ""
+) {
+    val progressPercent: Int
+        get() = if (totalBytes > 0) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+}
+
+/**
+ * Lightweight IDM/ADM-style multi-threaded resumable downloader.
+ * Supports:
+ * - thunder:// Base64 link decoding
+ * - HTTP Range multi-part parallel downloads (1/2/4/8 threads)
+ * - Pause & resume using persisted .part files
+ * - Automatic fallback to single-stream download when Range is unsupported
+ */
+class MultiThreadDownloader(private val context: Context) {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jobs = HashMap<String, Job>()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val _tasks = MutableStateFlow<List<MultiThreadDownloadTask>>(emptyList())
+    val tasks: StateFlow<List<MultiThreadDownloadTask>> = _tasks.asStateFlow()
+
+    private val partsDir: File by lazy {
+        File(context.cacheDir, "mt_downloads").apply { mkdirs() }
+    }
+
+    fun parseDownloadUrl(rawInput: String): String {
+        val trimmed = rawInput.trim().trim('"', '\'')
+        if (trimmed.startsWith("thunder://", ignoreCase = true)) {
+            val encoded = trimmed.substring(10)
+            val decoded = runCatching {
+                String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+            }.getOrDefault("")
+            if (decoded.startsWith("AA") && decoded.endsWith("ZZ") && decoded.length > 4) {
+                return decoded.substring(2, decoded.length - 2)
+            }
+        }
+        return trimmed
+    }
+
+    fun enqueue(rawUrl: String, overrideFileName: String? = null, mimeType: String = "", threads: Int = 4): MultiThreadDownloadTask? {
+        val url = parseDownloadUrl(rawUrl)
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
+        val guessed = runCatching { URLUtil.guessFileName(url, null, mimeType.ifBlank { null }) }
+            .getOrDefault("download.bin")
+        val cleanName = overrideFileName?.trim()?.takeIf { it.isNotEmpty() }
+            ?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            ?: guessed
+        val task = MultiThreadDownloadTask(
+            url = url,
+            fileName = cleanName,
+            mimeType = mimeType,
+            threadCount = threads.coerceIn(1, 8),
+            status = DownloadTaskStatus.PENDING
+        )
+        _tasks.update { listOf(task) + it }
+        startTask(task.id)
+        return task
+    }
+
+    fun startTask(taskId: String) {
+        if (jobs[taskId]?.isActive == true) return
+        val task = _tasks.value.find { it.id == taskId } ?: return
+        if (task.status == DownloadTaskStatus.COMPLETED) return
+
+        updateTask(taskId) { it.copy(status = DownloadTaskStatus.RUNNING, errorMessage = null, speedBytesPerSec = 0L) }
+        val job = scope.launch {
+            try {
+                executeTask(taskId)
+            } catch (_: CancellationException) {
+                // Paused or removed by user
+            } catch (ex: Exception) {
+                updateTask(taskId) {
+                    it.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        speedBytesPerSec = 0L,
+                        errorMessage = ex.message ?: "下载失败"
+                    )
+                }
+            } finally {
+                jobs.remove(taskId)
+            }
+        }
+        jobs[taskId] = job
+    }
+
+    fun pauseTask(taskId: String) {
+        jobs.remove(taskId)?.cancel()
+        updateTask(taskId) {
+            if (it.status == DownloadTaskStatus.RUNNING || it.status == DownloadTaskStatus.PENDING) {
+                it.copy(status = DownloadTaskStatus.PAUSED, speedBytesPerSec = 0L)
+            } else it
+        }
+    }
+
+    fun removeTask(taskId: String) {
+        jobs.remove(taskId)?.cancel()
+        cleanupParts(taskId)
+        _tasks.update { list -> list.filterNot { it.id == taskId } }
+    }
+
+    private suspend fun executeTask(taskId: String) {
+        val current = _tasks.value.find { it.id == taskId } ?: return
+        // Probe Content-Length & Range support
+        var totalLen = current.totalBytes
+        var supportsRange = current.supportsRange
+        if (totalLen <= 0L) {
+            runCatching {
+                val headReq = Request.Builder().url(current.url).head().build()
+                client.newCall(headReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        supportsRange = resp.header("Accept-Ranges")?.contains("bytes", true) == true
+                    }
+                }
+            }
+            if (!supportsRange || totalLen <= 0L) {
+                // Try a 1-byte range probe
+                runCatching {
+                    val probeReq = Request.Builder().url(current.url).header("Range", "bytes=0-0").get().build()
+                    client.newCall(probeReq).execute().use { resp ->
+                        if (resp.code == 206) {
+                            supportsRange = true
+                            val cr = resp.header("Content-Range").orEmpty()
+                            totalLen = cr.substringAfter("/", "").toLongOrNull() ?: totalLen
+                        }
+                    }
+                }
+            }
+        }
+
+        val useThreads = if (supportsRange && totalLen >= 1024L * 1024L) current.threadCount else 1
+        val taskDir = File(partsDir, taskId).apply { mkdirs() }
+        updateTask(taskId) { it.copy(totalBytes = totalLen, supportsRange = supportsRange, threadCount = useThreads) }
+
+        val downloadedCounter = AtomicLong(0L)
+        var lastSampleTime = System.currentTimeMillis()
+        var lastSampleBytes = 0L
+
+        fun reportProgress(delta: Long) {
+            val totalDone = downloadedCounter.addAndGet(delta)
+            val now = System.currentTimeMillis()
+            val dt = now - lastSampleTime
+            if (dt >= 450L) {
+                val speed = ((totalDone - lastSampleBytes) * 1000L) / dt.coerceAtLeast(1L)
+                lastSampleTime = now
+                lastSampleBytes = totalDone
+                updateTask(taskId) { it.copy(downloadedBytes = totalDone, speedBytesPerSec = speed.coerceAtLeast(0L)) }
+            }
+        }
+
+        if (useThreads == 1) {
+            val partFile = File(taskDir, "part_0")
+            val existing = if (supportsRange && partFile.exists()) partFile.length() else 0L
+            downloadedCounter.set(existing)
+            val reqBuilder = Request.Builder().url(current.url)
+            if (supportsRange && existing > 0L) {
+                reqBuilder.header("Range", "bytes=$existing-")
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful && resp.code != 206) error("HTTP ${resp.code}")
+                val append = supportsRange && resp.code == 206 && existing > 0L
+                val bodyStream = resp.body?.byteStream() ?: error("空响应体")
+                FileOutputStream(partFile, append).use { out ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = bodyStream.read(buf)
+                        if (n <= 0) break
+                        out.write(buf, 0, n)
+                        reportProgress(n.toLong())
+                    }
+                }
+            }
+            val savedLoc = exportMergedToDownloads(current.fileName, current.mimeType, listOf(partFile))
+            cleanupParts(taskId)
+            updateTask(taskId) {
+                it.copy(
+                    status = DownloadTaskStatus.COMPLETED,
+                    downloadedBytes = if (totalLen > 0) totalLen else downloadedCounter.get(),
+                    totalBytes = if (totalLen > 0) totalLen else downloadedCounter.get(),
+                    speedBytesPerSec = 0L,
+                    savedLocation = savedLoc
+                )
+            }
+        } else {
+            val chunkSize = totalLen / useThreads
+            val partFiles = (0 until useThreads).map { File(taskDir, "part_$it") }
+            val initialTotal = partFiles.sumOf { if (it.exists()) it.length() else 0L }
+            downloadedCounter.set(initialTotal)
+            lastSampleBytes = initialTotal
+
+            coroutineScope {
+                (0 until useThreads).map { idx ->
+                    async(Dispatchers.IO) {
+                        val start = idx * chunkSize
+                        val end = if (idx == useThreads - 1) totalLen - 1 else (start + chunkSize - 1)
+                        val partFile = partFiles[idx]
+                        val have = if (partFile.exists()) partFile.length() else 0L
+                        val expected = end - start + 1
+                        if (have >= expected) return@async
+
+                        val req = Request.Builder()
+                            .url(current.url)
+                            .header("Range", "bytes=${start + have}-$end")
+                            .build()
+                        client.newCall(req).execute().use { resp ->
+                            if (resp.code != 206 && resp.code != 200) error("分片 $idx HTTP ${resp.code}")
+                            val bodyStream = resp.body?.byteStream() ?: error("分片 $idx 空响应")
+                            RandomAccessFile(partFile, "rw").use { raf ->
+                                raf.seek(have)
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    val n = bodyStream.read(buf)
+                                    if (n <= 0) break
+                                    raf.write(buf, 0, n)
+                                    reportProgress(n.toLong())
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
+            val savedLoc = exportMergedToDownloads(current.fileName, current.mimeType, partFiles)
+            cleanupParts(taskId)
+            updateTask(taskId) {
+                it.copy(
+                    status = DownloadTaskStatus.COMPLETED,
+                    downloadedBytes = totalLen,
+                    speedBytesPerSec = 0L,
+                    savedLocation = savedLoc
+                )
+            }
+        }
+    }
+
+    private fun exportMergedToDownloads(fileName: String, mimeType: String, parts: List<File>): String {
+        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, safeMime)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/CSCI")
+            }
+            val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("无法创建下载文件")
+            context.contentResolver.openOutputStream(uri)?.use { out ->
+                parts.forEach { p ->
+                    if (p.exists()) p.inputStream().use { inp -> inp.copyTo(out) }
+                }
+            } ?: error("无法写入下载文件")
+            "Downloads/CSCI/$fileName"
+        } else {
+            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CSCI").apply { mkdirs() }
+            val dest = File(dir, fileName)
+            FileOutputStream(dest).use { out ->
+                parts.forEach { p ->
+                    if (p.exists()) p.inputStream().use { inp -> inp.copyTo(out) }
+                }
+            }
+            dest.absolutePath
+        }
+    }
+
+    private fun cleanupParts(taskId: String) {
+        runCatching { File(partsDir, taskId).deleteRecursively() }
+    }
+
+    private fun updateTask(taskId: String, transform: (MultiThreadDownloadTask) -> MultiThreadDownloadTask) {
+        _tasks.update { list ->
+            list.map { if (it.id == taskId) transform(it) else it }
+        }
+    }
+}
