@@ -400,6 +400,11 @@ class WebRuntimeRegistry(
             }
         }
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+        }
 
         applyRuntimeSettings(webView, space, isIncognito, desktopMode, settings, siteSettings)
 

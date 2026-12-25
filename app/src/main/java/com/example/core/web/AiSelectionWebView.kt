@@ -9,6 +9,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.webkit.WebView
 import kotlinx.serialization.json.Json
+import kotlin.math.abs
 
 enum class SelectionAction {
     ASK_AI,
@@ -32,45 +33,70 @@ class AiSelectionWebView(
     }
 
     var pullToRefreshListener: ((progress: Float, releaseTrigger: Boolean) -> Unit)? = null
+    var onWebViewTouched: (() -> Unit)? = null
+
+    private val density = context.resources.displayMetrics.density
+    private val pullDeadzonePx = 36f * density      // Ignore accidental micro-drags/taps
+    private val pullThresholdPx = 148f * density    // Deliberate pull (~148dp) like Chrome
+
+    private var pullStartX = 0f
     private var pullStartY = 0f
     private var isPullTracking = false
-    private val pullThresholdPx = 220f * (context.resources.displayMetrics.density / 2.5f).coerceAtLeast(0.8f)
+    private var isPullEngaged = false
 
     override fun onTouchEvent(event: MotionEvent?): Boolean {
-        if (event != null && pullToRefreshListener != null) {
+        if (event != null) {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    if (scrollY == 0) {
+                    onWebViewTouched?.invoke()
+                    if (!hasFocus()) {
+                        requestFocus()
+                    }
+                    if (pullToRefreshListener != null && scrollY == 0 && !canScrollVertically(-1)) {
+                        pullStartX = event.x
                         pullStartY = event.y
                         isPullTracking = true
+                        isPullEngaged = false
                     } else {
                         isPullTracking = false
+                        isPullEngaged = false
                     }
                 }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Never trigger pull-to-refresh during pinch-to-zoom / multi-touch
+                    if (isPullEngaged) pullToRefreshListener?.invoke(0f, false)
+                    isPullTracking = false
+                    isPullEngaged = false
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    if (isPullTracking) {
-                        if (scrollY > 0) {
+                    if (isPullTracking && event.pointerCount == 1) {
+                        val dx = event.x - pullStartX
+                        val dy = event.y - pullStartY
+                        // Cancel if user scrolled down or dragged horizontally
+                        if (scrollY > 0 || canScrollVertically(-1) || dy < -8f || abs(dx) > abs(dy) * 0.85f) {
+                            if (isPullEngaged) pullToRefreshListener?.invoke(0f, false)
                             isPullTracking = false
-                            pullToRefreshListener?.invoke(0f, false)
-                        } else {
-                            val dy = event.y - pullStartY
-                            if (dy > 24f) {
-                                val progress = (dy / pullThresholdPx).coerceIn(0f, 1.2f)
-                                pullToRefreshListener?.invoke(progress, false)
-                            } else if (dy < 0f) {
-                                isPullTracking = false
-                                pullToRefreshListener?.invoke(0f, false)
-                            }
+                            isPullEngaged = false
+                        } else if (dy > pullDeadzonePx) {
+                            isPullEngaged = true
+                            val progress = ((dy - pullDeadzonePx) / (pullThresholdPx - pullDeadzonePx)).coerceIn(0f, 1.2f)
+                            pullToRefreshListener?.invoke(progress, false)
                         }
                     }
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (isPullTracking) {
+                    if (isPullTracking && isPullEngaged) {
                         val dy = event.y - pullStartY
-                        val trigger = event.actionMasked == MotionEvent.ACTION_UP && dy >= pullThresholdPx && scrollY == 0
+                        val trigger = event.actionMasked == MotionEvent.ACTION_UP &&
+                            dy >= pullThresholdPx &&
+                            scrollY == 0 &&
+                            !canScrollVertically(-1)
                         pullToRefreshListener?.invoke(0f, trigger)
-                        isPullTracking = false
+                    } else if (isPullEngaged) {
+                        pullToRefreshListener?.invoke(0f, false)
                     }
+                    isPullTracking = false
+                    isPullEngaged = false
                 }
             }
         }

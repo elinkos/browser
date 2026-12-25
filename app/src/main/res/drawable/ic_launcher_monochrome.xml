@@ -4,21 +4,15 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Minimal monochrome browser window outline with wave -->
+    <!-- Minimal monochrome sphere + tilted orbit ring -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M34,32 L74,32 Q80,32 80,38 L80,70 Q80,76 74,76 L34,76 Q28,76 28,70 L28,38 Q28,32 34,32 Z"
+        android:pathData="M54,32 A22,22 0 1,1 53.99,32 Z"
+        android:strokeWidth="4.5"
+        android:strokeColor="#FFFFFF" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M24,62 C21,50 40,34 62,32 C76,31 85,36 84,45 C87,56 68,72 46,74 C32,75 23,70 24,62 Z"
         android:strokeWidth="4.2"
         android:strokeColor="#FFFFFF" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M28,44 L80,44"
-        android:strokeWidth="3.6"
-        android:strokeColor="#FFFFFF" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M29,61 Q44,50 56,59 T79,55"
-        android:strokeWidth="3.6"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round" />
 </vector>

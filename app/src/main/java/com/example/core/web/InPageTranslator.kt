@@ -42,9 +42,26 @@ object InPageTranslator {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
         .build()
+
+    // Per-engine circuit breaker: skip engines that recently failed for 10 min so translation never stalls!
+    private val failedEngineUntilMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val COOLDOWN_MS = 10 * 60 * 1000L
+
+    private fun isEngineCoolingDown(engine: String): Boolean {
+        val until = failedEngineUntilMs[engine] ?: return false
+        return System.currentTimeMillis() < until
+    }
+
+    private fun markEngineFailed(engine: String) {
+        failedEngineUntilMs[engine] = System.currentTimeMillis() + COOLDOWN_MS
+    }
+
+    private fun markEngineOk(engine: String) {
+        failedEngineUntilMs.remove(engine)
+    }
 
     @Volatile private var bingIg: String = ""
     @Volatile private var bingIid: String = "translator.5028"
@@ -192,11 +209,13 @@ object InPageTranslator {
             }
         }
 
-        val order = when (providerId) {
+        val baseOrder = when (providerId) {
             "google" -> listOf("google", "bing", "mymemory")
             "mymemory" -> listOf("mymemory", "bing", "google")
             else -> listOf("bing", "mymemory", "google")
         }
+        // Prioritize engines not in cooldown, keeping failed ones as last fallback
+        val order = baseOrder.sortedBy { if (isEngineCoolingDown(it)) 1 else 0 }
 
         var lastError: Throwable? = null
         for (engine in order) {
@@ -206,6 +225,7 @@ object InPageTranslator {
                 else -> translateBatchWithMyMemory(segments, targetLanguageCode("mymemory"))
             }
             if (res.isSuccess && res.getOrNull()?.isNotEmpty() == true) {
+                markEngineOk(engine)
                 val label = when (engine) {
                     "bing" -> "微软翻译"
                     "google" -> "Google"
@@ -213,6 +233,7 @@ object InPageTranslator {
                 }
                 return Result.success(TranslationBatchOutcome(res.getOrThrow(), label))
             }
+            markEngineFailed(engine)
             lastError = res.exceptionOrNull()
         }
 

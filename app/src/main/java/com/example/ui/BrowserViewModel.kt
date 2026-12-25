@@ -819,8 +819,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     translationJob = viewModelScope.launch {
                         val results = LinkedHashMap<Int, String>(translationCache[tab.id].orEmpty())
                         var anyError: String? = null
-                        val chunkSize = if (providerId == "google" || providerId == "mymemory") 8 else 20
-                        val batches = segments.chunked(chunkSize)
+                        // Immersive-style fast first paint: first 10 visible blocks immediately, then larger parallel chunks
+                        val batches = if (segments.size > 12) {
+                            val first = listOf(segments.take(10))
+                            val chunkSize = if (providerId == "ai") 20 else 14
+                            first + segments.drop(10).chunked(chunkSize)
+                        } else {
+                            listOf(segments)
+                        }
 
                         for (batch in batches) {
                             val res = InPageTranslator.translateBatch(

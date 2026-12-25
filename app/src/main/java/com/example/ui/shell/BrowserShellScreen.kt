@@ -469,6 +469,7 @@ fun BrowserShellScreen(
             isHome = activeTab?.isHome ?: true,
             desktopMode = activeTab?.desktopMode ?: false,
             forceLandscape = ui.forceLandscape,
+            translationActive = ui.translationState.active,
             mediaSnifferEnabled = settings.mediaSnifferEnabled,
             sniffedMediaCount = ui.sniffedMedia.size,
             hasVideo = activeTab?.hasVideo ?: false,
@@ -487,7 +488,10 @@ fun BrowserShellScreen(
             onAiChat = { viewModel.openAiSheet() },
             onReaderMode = viewModel::openReaderMode,
             onFindInPage = { viewModel.openFindInPage(true) },
-            onTranslate = viewModel::translateActivePage,
+            onTranslate = {
+                if (ui.translationState.active) viewModel.restoreOriginalPage()
+                else viewModel.translateActivePage()
+            },
             onToggleDesktop = viewModel::toggleDesktopModeForActiveTab,
             onToggleLandscape = viewModel::toggleForceLandscape,
             onOpenMediaSniffer = {
@@ -939,6 +943,7 @@ private fun WebViewContainer(
     hapticEnabled: Boolean
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     var pullProgress by remember(tab.id) { mutableFloatStateOf(0f) }
     val cachedThumbnail by produceState<Bitmap?>(initialValue = null, tab.id, tab.isIncognito) {
@@ -958,6 +963,7 @@ private fun WebViewContainer(
                 // Only re-attach/re-configure when tab actually changes; avoids stalling video playback on progress ticks!
                 if (host.tag != tab.id || host.childCount == 0) {
                     val targetWebView = viewModel.getOrCreateWebViewForTab(tab, context)
+                    targetWebView.onWebViewTouched = { focusManager.clearFocus() }
                     targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
                         pullProgress = progress
                         if (releaseTrigger) {
@@ -1154,35 +1160,38 @@ private fun InPageTranslationBar(
     onRestore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var showEngines by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
         tonalElevation = 6.dp,
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
                     text = when {
                         state.loading && state.totalCount > 0 -> "译 ${state.doneCount}/${state.totalCount}"
-                        state.loading -> "正在翻译…"
-                        state.errorMessage != null -> "翻译失败"
-                        else -> "${state.engineLabel} · ${state.doneCount}段"
+                        state.loading -> "翻译中…"
+                        state.errorMessage != null -> "失败"
+                        else -> "${state.engineLabel} · ${state.doneCount}"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = if (state.errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { showEngines = !showEngines }
                 )
                 if (state.remainingCount > 0 && !state.loading) {
-                    TextButton(onClick = onContinue, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                        Text("续译(${state.remainingCount})", style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = onContinue, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                        Text("续译", style = MaterialTheme.typography.labelSmall)
                     }
                 }
                 FilterChip(
@@ -1197,28 +1206,41 @@ private fun InPageTranslationBar(
                     colors = highContrastChipColors(),
                     label = { Text("译文", style = MaterialTheme.typography.labelSmall, fontWeight = if (state.mode == TranslationMode.REPLACE) FontWeight.Bold else FontWeight.Normal) }
                 )
-                TextButton(onClick = onRestore, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    Text("原文", style = MaterialTheme.typography.labelMedium)
+                IconButton(
+                    onClick = onRestore,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "关闭翻译并恢复原文",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                listOf(
-                    "bing" to "微软",
-                    "google" to "Google",
-                    "mymemory" to "MyMemory",
-                    "ai" to "AI"
-                ).forEach { (pid, label) ->
-                    val active = state.providerId == pid || (pid == "bing" && state.providerId !in setOf("bing", "google", "mymemory", "ai"))
-                    FilterChip(
-                        selected = active,
-                        onClick = { onSwitchProvider(pid) },
-                        leadingIcon = if (active) { { Icon(Icons.Default.Check, null, Modifier.size(14.dp)) } } else null,
-                        colors = highContrastChipColors(),
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) }
-                    )
+            if (showEngines || state.errorMessage != null) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    listOf(
+                        "bing" to "微软",
+                        "google" to "Google",
+                        "mymemory" to "MyMemory",
+                        "ai" to "AI"
+                    ).forEach { (pid, label) ->
+                        val active = state.providerId == pid || (pid == "bing" && state.providerId !in setOf("bing", "google", "mymemory", "ai"))
+                        FilterChip(
+                            selected = active,
+                            onClick = {
+                                showEngines = false
+                                onSwitchProvider(pid)
+                            },
+                            leadingIcon = if (active) { { Icon(Icons.Default.Check, null, Modifier.size(14.dp)) } } else null,
+                            colors = highContrastChipColors(),
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal) }
+                        )
+                    }
                 }
             }
             state.errorMessage?.let { msg ->

@@ -136,6 +136,7 @@ fun BrowserMenuSheet(
     isHome: Boolean,
     desktopMode: Boolean,
     forceLandscape: Boolean = false,
+    translationActive: Boolean = false,
     mediaSnifferEnabled: Boolean = false,
     sniffedMediaCount: Int = 0,
     hasVideo: Boolean,
@@ -184,7 +185,14 @@ fun BrowserMenuSheet(
         if (!isHome) {
             add(MenuTileItem("reader", stringResource(R.string.menu_reader_mode), Icons.AutoMirrored.Filled.MenuBook) { onDismiss(); onReaderMode() })
             add(MenuTileItem("find", stringResource(R.string.menu_find_in_page), Icons.Default.FindInPage) { onDismiss(); onFindInPage() })
-            add(MenuTileItem("translate", stringResource(R.string.menu_translate_page), Icons.Default.Translate) { onDismiss(); onTranslate() })
+            add(
+                MenuTileItem(
+                    id = "translate",
+                    label = if (translationActive) "关闭翻译" else stringResource(R.string.menu_translate_page),
+                    icon = Icons.Default.Translate,
+                    highlighted = translationActive
+                ) { onDismiss(); onTranslate() }
+            )
             add(MenuTileItem("desktop", stringResource(R.string.menu_desktop_mode), Icons.Default.DesktopWindows, highlighted = desktopMode) { onDismiss(); onToggleDesktop() })
             add(MenuTileItem("landscape", if (forceLandscape) "退出横屏" else "全屏横屏", Icons.Default.ScreenRotation, highlighted = forceLandscape) { onDismiss(); onToggleLandscape() })
             add(
