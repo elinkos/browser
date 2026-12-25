@@ -49,8 +49,11 @@ data class SpaceData(
     val createdAt: Long,
     val proxyUrl: String = "",
     val searchEngineIdOverride: String? = null,
-    val blockWebRtc: Boolean = true
+    val blockWebRtc: Boolean = true,
+    val pinHash: String = ""
 ) {
+    val hasLock: Boolean get() = pinHash.isNotBlank()
+
     companion object {
         const val DEFAULT_SPACE_ID = "default"
         const val DEFAULT_PROFILE_NAME = "Default"

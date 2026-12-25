@@ -4,6 +4,9 @@ import com.example.common.AiProviderConfig
 import com.example.services.ai.AiChatClient
 import com.example.ui.TranslationMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -59,34 +62,45 @@ object InPageTranslator {
         } else lang
     }
 
-    fun buildExtractSegmentsJs(maxBatch: Int = 36): String {
+    fun buildExtractSegmentsJs(maxBatch: Int = 60): String {
         val targetIsZh = targetLanguageCode("google").startsWith("zh")
         return """
         (function(){
           try {
             window.__csciOrig = window.__csciOrig || {};
             window.__csciNextTid = window.__csciNextTid || 1;
-            var selector = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dt,dd,td,th,summary';
-            var nodes = Array.prototype.slice.call(document.querySelectorAll(selector));
+            var blockSel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dt,dd,td,th,summary';
+            var leafSel = 'article a, main a, article span, main span, article div, main div';
+            var nodes = Array.prototype.slice.call(document.querySelectorAll(blockSel));
+            var picked = new Set();
             var candidates = [];
             var vh = window.innerHeight || 800;
-            for (var i = 0; i < nodes.length; i++) {
-              var el = nodes[i];
-              if (el.getAttribute('data-csci-done') === '1') continue;
-              if (el.closest('script,style,noscript,code,pre,textarea,input,select,svg,button,[data-csci-tr="1"]')) continue;
-              if (el.querySelector('p,h1,h2,h3,h4,h5,h6,li,blockquote,table')) continue;
-              var txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
-              if (txt.length < 3 || txt.length > 1000) continue;
-              if (/^[\d\s.,:%+\-/$€¥£]+$/.test(txt)) continue;
+            function tryAdd(el, isLeaf) {
+              if (!el || picked.has(el)) return;
+              if (el.getAttribute('data-csci-done') === '1') return;
+              if (el.closest('script,style,noscript,code,pre,textarea,input,select,svg,button,[data-csci-tr="1"]')) return;
+              if (el.querySelector(blockSel)) return;
+              if (isLeaf && el.children.length > 0) return;
+              var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+              if (txt.length < (isLeaf ? 6 : 3) || txt.length > 1000) return;
+              if (/^[\d\s.,:%+\-/$€¥£@#]+$/.test(txt)) return;
               var rect = el.getBoundingClientRect();
-              if (rect.width < 20 || rect.height < 8) continue;
+              if (rect.width < 20 || rect.height < 8) return;
               if ($targetIsZh) {
                 var zhCount = (txt.match(/[\u4e00-\u9fff]/g) || []).length;
-                if (zhCount > 0 && zhCount / txt.length > 0.5) continue;
+                if (zhCount > 0 && zhCount / txt.length > 0.5) return;
               }
-              var inView = rect.bottom >= -120 && rect.top <= vh + 240;
+              var inView = rect.bottom >= -120 && rect.top <= vh + 320;
               var dist = inView ? Math.abs(rect.top) : Math.abs(rect.top) + 10000;
+              picked.add(el);
               candidates.push({ el: el, txt: txt, dist: dist });
+            }
+            for (var i = 0; i < nodes.length; i++) tryAdd(nodes[i], false);
+            var leaves = document.querySelectorAll(leafSel);
+            for (var k = 0; k < leaves.length && candidates.length < 220; k++) {
+              var lf = leaves[k];
+              if (lf.closest(blockSel)) continue;
+              tryAdd(lf, true);
             }
             candidates.sort(function(a, b){ return a.dist - b.dist; });
             var take = candidates.slice(0, $maxBatch);
@@ -328,28 +342,33 @@ object InPageTranslator {
         targetLang: String
     ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val result = LinkedHashMap<Int, String>()
-            for (seg in segments) {
-                val encoded = URLEncoder.encode(seg.text, StandardCharsets.UTF_8.name())
-                val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Mozilla/5.0")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("Google 翻译 HTTP ${resp.code}")
-                    val body = resp.body?.string().orEmpty()
-                    val root = json.parseToJsonElement(body).jsonArray
-                    val parts = root[0].jsonArray
-                    val translated = buildString {
-                        for (item in parts) {
-                            append(item.jsonArray[0].jsonPrimitive.content)
+            val pairs = coroutineScope {
+                segments.map { seg ->
+                    async(Dispatchers.IO) {
+                        val encoded = URLEncoder.encode(seg.text, StandardCharsets.UTF_8.name())
+                        val url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=$targetLang&dt=t&q=$encoded"
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Mozilla/5.0")
+                            .build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("Google 翻译 HTTP ${resp.code}")
+                            val body = resp.body?.string().orEmpty()
+                            val root = json.parseToJsonElement(body).jsonArray
+                            val parts = root[0].jsonArray
+                            val translated = buildString {
+                                for (item in parts) {
+                                    append(item.jsonArray[0].jsonPrimitive.content)
+                                }
+                            }.trim()
+                            if (translated.isNotBlank()) seg.id to translated else null
                         }
-                    }.trim()
-                    if (translated.isNotBlank()) result[seg.id] = translated
-                }
+                    }
+                }.awaitAll()
             }
-            result
+            LinkedHashMap<Int, String>().apply {
+                pairs.filterNotNull().forEach { (id, tr) -> put(id, tr) }
+            }
         }
     }
 
@@ -358,25 +377,28 @@ object InPageTranslator {
         targetLang: String
     ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val result = LinkedHashMap<Int, String>()
-            for (seg in segments) {
-                val encoded = URLEncoder.encode(seg.text.take(450), StandardCharsets.UTF_8.name())
-                val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=en|$targetLang"
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Mozilla/5.0")
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) error("MyMemory HTTP ${resp.code}")
-                    val body = resp.body?.string().orEmpty()
-                    val obj = json.parseToJsonElement(body).jsonObject
-                    val tr = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.content.orEmpty().trim()
-                    if (tr.isNotBlank() && !tr.startsWith("MYMEMORY WARNING", true)) {
-                        result[seg.id] = tr
+            val pairs = coroutineScope {
+                segments.map { seg ->
+                    async(Dispatchers.IO) {
+                        val encoded = URLEncoder.encode(seg.text.take(450), StandardCharsets.UTF_8.name())
+                        val url = "https://api.mymemory.translated.net/get?q=$encoded&langpair=en|$targetLang"
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Mozilla/5.0")
+                            .build()
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("MyMemory HTTP ${resp.code}")
+                            val body = resp.body?.string().orEmpty()
+                            val obj = json.parseToJsonElement(body).jsonObject
+                            val tr = obj["responseData"]?.jsonObject?.get("translatedText")?.jsonPrimitive?.content.orEmpty().trim()
+                            if (tr.isNotBlank() && !tr.startsWith("MYMEMORY WARNING", true)) seg.id to tr else null
+                        }
                     }
-                }
+                }.awaitAll()
             }
-            result
+            LinkedHashMap<Int, String>().apply {
+                pairs.filterNotNull().forEach { (id, tr) -> put(id, tr) }
+            }
         }
     }
 

@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
@@ -401,6 +402,7 @@ fun SpacesScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SpaceData?>(null) }
     var configTarget by remember { mutableStateOf<SpaceData?>(null) }
+    var unlockTarget by remember { mutableStateOf<SpaceData?>(null) }
 
     Scaffold(
         topBar = {
@@ -485,10 +487,15 @@ fun SpacesScreen(
                     name = space.name,
                     subtitle = subtitle,
                     isActive = spacesState.activeSpaceId == space.id,
+                    isLocked = space.hasLock,
                     editable = true,
                     onClick = {
-                        viewModel.switchSpace(space.id)
-                        onBack()
+                        if (space.hasLock && spacesState.activeSpaceId != space.id) {
+                            unlockTarget = space
+                        } else {
+                            viewModel.switchSpace(space.id)
+                            onBack()
+                        }
                     },
                     onConfig = { configTarget = space },
                     onRename = { renameTarget = space },
@@ -499,19 +506,82 @@ fun SpacesScreen(
     }
 
     if (showCreateDialog) {
-        TextInputDialog(
-            title = stringResource(R.string.spaces_create),
-            label = "空间名称（如：工作、研究、购物）",
-            onConfirm = { name ->
-                scope.launch {
-                    val created = viewModel.runtime.spaceRepo.createSpace(name)
-                    if (created != null) {
-                        viewModel.switchSpace(created.id)
+        var spaceName by remember { mutableStateOf("") }
+        var spacePin by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text(stringResource(R.string.spaces_create)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = spaceName,
+                        onValueChange = { spaceName = it },
+                        label = { Text("空间名称（留空则随机生成）") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = spacePin,
+                        onValueChange = { spacePin = it },
+                        label = { Text("访问密码（可选，留空不设密码）") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val created = viewModel.runtime.spaceRepo.createSpace(spaceName, spacePin)
+                        if (created != null) {
+                            viewModel.switchSpace(created.id)
+                        }
+                    }
+                    showCreateDialog = false
+                }) { Text(stringResource(R.string.action_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    unlockTarget?.let { target ->
+        var pinInput by remember(target.id) { mutableStateOf("") }
+        var pinError by remember(target.id) { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { unlockTarget = null },
+            title = { Text("解锁空间 · ${target.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = pinInput,
+                        onValueChange = { pinInput = it; pinError = null },
+                        label = { Text("请输入空间密码") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    pinError?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                showCreateDialog = false
             },
-            onDismiss = { showCreateDialog = false }
+            confirmButton = {
+                TextButton(onClick = {
+                    if (viewModel.runtime.spaceRepo.verifyPin(target, pinInput)) {
+                        unlockTarget = null
+                        viewModel.switchSpace(target.id)
+                        onBack()
+                    } else {
+                        pinError = "密码不正确"
+                    }
+                }) { Text("解锁进入") }
+            },
+            dismissButton = {
+                TextButton(onClick = { unlockTarget = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
         )
     }
 
@@ -531,6 +601,8 @@ fun SpacesScreen(
     configTarget?.let { target ->
         var engineOverride by remember(target.id) { mutableStateOf(target.searchEngineIdOverride.orEmpty()) }
         var blockWebRtc by remember(target.id) { mutableStateOf(target.blockWebRtc) }
+        var newPin by remember(target.id) { mutableStateOf("") }
+        var clearPin by remember(target.id) { mutableStateOf(false) }
         val engines = BuiltInSearchEngines.all + settings.customSearchEngines
 
         AlertDialog(
@@ -547,6 +619,22 @@ fun SpacesScreen(
                         checked = blockWebRtc,
                         onCheckedChange = { blockWebRtc = it }
                     )
+                    Text("空间访问密码", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = it; if (it.isNotBlank()) clearPin = false },
+                        label = { Text(if (target.hasLock) "输入新密码（留空保持不变）" else "设置访问密码（可选）") },
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (target.hasLock) {
+                        SettingsSwitchItem(
+                            title = "移除当前密码",
+                            checked = clearPin,
+                            onCheckedChange = { clearPin = it; if (it) newPin = "" }
+                        )
+                    }
                     Text("专属搜索引擎", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Row(
                         modifier = Modifier.fillMaxWidth().clickable { engineOverride = "" }.padding(vertical = 4.dp),
@@ -575,7 +663,9 @@ fun SpacesScreen(
                             spaceId = target.id,
                             proxyUrl = "",
                             searchEngineIdOverride = engineOverride.ifBlank { null },
-                            blockWebRtc = blockWebRtc
+                            blockWebRtc = blockWebRtc,
+                            newPin = newPin.ifBlank { null },
+                            clearPin = clearPin
                         )
                     }
                     configTarget = null
@@ -593,6 +683,7 @@ private fun SpaceCard(
     name: String,
     subtitle: String,
     isActive: Boolean,
+    isLocked: Boolean = false,
     editable: Boolean,
     onClick: () -> Unit,
     onConfig: () -> Unit,
@@ -611,6 +702,10 @@ private fun SpaceCard(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (isLocked) {
+                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Default.Lock, contentDescription = "已设密码", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                    }
                     if (isActive) {
                         Spacer(Modifier.width(8.dp))
                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))

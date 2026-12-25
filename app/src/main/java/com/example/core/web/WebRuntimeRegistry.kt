@@ -97,6 +97,7 @@ class WebRuntimeRegistry(
     private val lock = Any()
     private val liveViews = LinkedHashMap<String, AiSelectionWebView>(8, 0.75f, true)
     private val tabMeta = HashMap<String, TabRuntimeMeta>()
+    private val appliedSettingsSignature = HashMap<WebView, String>()
     private val allowedSslHosts = HashSet<String>()
     private val allowedExternalSchemes = HashSet<String>()
     private val blockedExternalSchemes = HashSet<String>()
@@ -268,6 +269,7 @@ class WebRuntimeRegistry(
             liveViews.remove(tabId)
         }
         removed?.let { wv ->
+            appliedSettingsSignature.remove(wv)
             (wv.parent as? ViewGroup)?.removeView(wv)
             wv.stopLoading()
             wv.destroy()
@@ -762,26 +764,33 @@ class WebRuntimeRegistry(
         currentExternalAppMode = settings.externalAppLaunchMode
         currentMediaSnifferEnabled = settings.mediaSnifferEnabled
 
+        val baseUa = defaultUserAgent.ifBlank { webView.settings.userAgentString }
+        val resolvedUa = when {
+            !siteSettings?.customUserAgent.isNullOrBlank() -> siteSettings?.customUserAgent.orEmpty()
+            effectiveDesktop -> DESKTOP_UA
+            settings.globalUserAgentMode == GlobalUserAgentMode.CUSTOM && settings.customUserAgent.isNotBlank() -> settings.customUserAgent
+            space != null && space.id != SpaceData.DEFAULT_SPACE_ID && space.seedHex.isNotBlank() ->
+                SpaceFingerprint.spaceUserAgent(baseUa, space.seedHex)
+            else -> baseUa
+        }
+        val mixedMode = if (settings.httpsOnly) {
+            WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        } else {
+            WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        }
+        val signature = "$effectiveJs|$effectiveImages|$effectiveAutoplay|${settings.pageZoomPercent}|$mixedMode|$resolvedUa|${settings.forceDarkWeb}|$block3p|$isIncognito"
+        if (appliedSettingsSignature[webView] == signature) {
+            return
+        }
+        appliedSettingsSignature[webView] = signature
+
         webView.settings.apply {
             javaScriptEnabled = effectiveJs
             loadsImagesAutomatically = effectiveImages
             mediaPlaybackRequiresUserGesture = !effectiveAutoplay
             textZoom = settings.pageZoomPercent
-            mixedContentMode = if (settings.httpsOnly) {
-                WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            } else {
-                WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            }
-
-            val baseUa = defaultUserAgent.ifBlank { userAgentString }
-            userAgentString = when {
-                !siteSettings?.customUserAgent.isNullOrBlank() -> siteSettings?.customUserAgent
-                effectiveDesktop -> DESKTOP_UA
-                settings.globalUserAgentMode == GlobalUserAgentMode.CUSTOM && settings.customUserAgent.isNotBlank() -> settings.customUserAgent
-                space != null && space.id != SpaceData.DEFAULT_SPACE_ID && space.seedHex.isNotBlank() ->
-                    SpaceFingerprint.spaceUserAgent(baseUa, space.seedHex)
-                else -> baseUa
-            }
+            mixedContentMode = mixedMode
+            userAgentString = resolvedUa
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {

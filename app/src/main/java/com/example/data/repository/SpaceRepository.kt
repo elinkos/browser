@@ -57,22 +57,24 @@ class SpaceRepository(private val context: Context) {
         }
     }
 
-    suspend fun createSpace(name: String): SpaceData? {
-        val cleanName = name.trim()
-        if (cleanName.isEmpty()) return null
+    suspend fun createSpace(name: String, plainPin: String = ""): SpaceData? {
         var created: SpaceData? = null
         context.spacesDataStore.edit { prefs ->
             val current = decodeList(prefs[Keys.SPACES_JSON]).toMutableList()
             if (current.size >= SpaceData.MAX_SPACES) return@edit
+            val usedNames = current.map { it.name }.toSet()
+            val cleanName = name.trim().ifEmpty { pickRandomSpaceName(usedNames) }
             val usedSeeds = current.map { it.seedHex }.toSet()
             val seedHex = SpaceFingerprint.pickSeedExcluding(usedSeeds, random)
             val id = UUID.randomUUID().toString().take(8)
+            val pinHash = if (plainPin.trim().isNotEmpty()) hashPin(id, plainPin.trim()) else ""
             val space = SpaceData(
                 id = id,
                 name = cleanName,
                 seedHex = seedHex,
                 profileName = "space-$id",
-                createdAt = System.currentTimeMillis()
+                createdAt = System.currentTimeMillis(),
+                pinHash = pinHash
             )
             current.add(space)
             prefs[Keys.SPACES_JSON] = json.encodeToString(current)
@@ -80,6 +82,24 @@ class SpaceRepository(private val context: Context) {
             created = space
         }
         return created
+    }
+
+    fun verifyPin(space: SpaceData, plainPin: String): Boolean {
+        if (!space.hasLock) return true
+        return hashPin(space.id, plainPin.trim()) == space.pinHash
+    }
+
+    private fun hashPin(spaceId: String, plainPin: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val bytes = md.digest("$spaceId:$plainPin".toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun pickRandomSpaceName(usedNames: Set<String>): String {
+        val presets = listOf("静思", "松风", "清岚", "墨池", "星野", "竹窗", "云渡", "青屿", "听雨", "观澜", "素心", "栖霞")
+        val available = presets.filterNot { it in usedNames }
+        if (available.isNotEmpty()) return available[random.nextInt(available.size)]
+        return "空间 ${usedNames.size + 1}"
     }
 
     suspend fun renameSpace(spaceId: String, newName: String) {
@@ -97,16 +117,24 @@ class SpaceRepository(private val context: Context) {
         spaceId: String,
         proxyUrl: String,
         searchEngineIdOverride: String?,
-        blockWebRtc: Boolean
+        blockWebRtc: Boolean,
+        newPin: String? = null,
+        clearPin: Boolean = false
     ) {
         if (spaceId == SpaceData.DEFAULT_SPACE_ID) return
         context.spacesDataStore.edit { prefs ->
             val updated = decodeList(prefs[Keys.SPACES_JSON]).map {
                 if (it.id == spaceId) {
+                    val nextPinHash = when {
+                        clearPin -> ""
+                        !newPin.isNullOrBlank() -> hashPin(spaceId, newPin.trim())
+                        else -> it.pinHash
+                    }
                     it.copy(
                         proxyUrl = proxyUrl.trim(),
                         searchEngineIdOverride = searchEngineIdOverride?.ifBlank { null },
-                        blockWebRtc = blockWebRtc
+                        blockWebRtc = blockWebRtc,
+                        pinHash = nextPinHash
                     )
                 } else it
             }

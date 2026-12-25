@@ -792,7 +792,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             if (extractDelayMs > 0) delay(extractDelayMs)
             withContext(Dispatchers.Main) {
-                wv.evaluateJavascript(InPageTranslator.buildExtractSegmentsJs(maxBatch = 36)) { raw ->
+                wv.evaluateJavascript(InPageTranslator.buildExtractSegmentsJs(maxBatch = 60)) { raw ->
                     val extraction = InPageTranslator.parseExtractionResult(raw)
                     val segments = extraction.segments
                     if (segments.isEmpty()) {
@@ -819,7 +819,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     translationJob = viewModelScope.launch {
                         val results = LinkedHashMap<Int, String>(translationCache[tab.id].orEmpty())
                         var anyError: String? = null
-                        val chunkSize = if (providerId == "google" || providerId == "mymemory") 4 else 12
+                        val chunkSize = if (providerId == "google" || providerId == "mymemory") 8 else 20
                         val batches = segments.chunked(chunkSize)
 
                         for (batch in batches) {

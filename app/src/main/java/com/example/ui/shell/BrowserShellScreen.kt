@@ -498,7 +498,6 @@ fun BrowserShellScreen(
             onSaveOffline = viewModel::saveOfflinePage,
             onSaveReadingList = viewModel::saveToReadingList,
             onScreenshot = viewModel::captureScreenshot,
-            onPrint = viewModel::printCurrentPage,
             onViewSource = viewModel::viewPageSource,
             onPinShortcut = viewModel::pinCurrentPageToHome,
             onShare = { activeTab?.url?.let { viewModel.shareUrl(context, it, activeTab.title) } },
@@ -956,22 +955,23 @@ private fun WebViewContainer(
                 }
             },
             update = { host ->
-                val targetWebView = viewModel.getOrCreateWebViewForTab(tab, context)
-                targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
-                    pullProgress = progress
-                    if (releaseTrigger) {
-                        if (hapticEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.reloadOrStop()
+                // Only re-attach/re-configure when tab actually changes; avoids stalling video playback on progress ticks!
+                if (host.tag != tab.id || host.childCount == 0) {
+                    val targetWebView = viewModel.getOrCreateWebViewForTab(tab, context)
+                    targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
+                        pullProgress = progress
+                        if (releaseTrigger) {
+                            if (hapticEnabled) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.reloadOrStop()
+                        }
                     }
-                }
-                val currentlyAttached = host.getChildAt(0)
-                if (currentlyAttached !== targetWebView) {
                     host.removeAllViews()
                     (targetWebView.parent as? ViewGroup)?.removeView(targetWebView)
                     host.addView(
                         targetWebView,
                         FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     )
+                    host.tag = tab.id
                     host.requestLayout()
                 }
             },

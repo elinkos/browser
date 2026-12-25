@@ -162,7 +162,6 @@ fun BrowserMenuSheet(
     onSaveOffline: () -> Unit,
     onSaveReadingList: () -> Unit,
     onScreenshot: () -> Unit,
-    onPrint: () -> Unit,
     onViewSource: () -> Unit,
     onPinShortcut: () -> Unit,
     onShare: () -> Unit,
@@ -200,7 +199,6 @@ fun BrowserMenuSheet(
             add(MenuTileItem("read_later", stringResource(R.string.menu_save_reading_list), if (isBookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder) { onDismiss(); onSaveReadingList() })
             add(MenuTileItem("offline", stringResource(R.string.menu_save_offline), Icons.Default.SaveAlt) { onDismiss(); onSaveOffline() })
             add(MenuTileItem("shot", stringResource(R.string.menu_screenshot), Icons.Default.PhotoCamera) { onDismiss(); onScreenshot() })
-            add(MenuTileItem("print", stringResource(R.string.menu_print), Icons.Default.Print) { onDismiss(); onPrint() })
             add(MenuTileItem("source", stringResource(R.string.menu_view_source), Icons.Default.Code) { onDismiss(); onViewSource() })
             add(MenuTileItem("pin", stringResource(R.string.menu_pin_shortcut), Icons.Default.AddToHomeScreen) { onDismiss(); onPinShortcut() })
             add(MenuTileItem("share", stringResource(R.string.menu_share), Icons.Default.Share) { onDismiss(); onShare() })
