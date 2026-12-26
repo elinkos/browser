@@ -144,6 +144,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             runtime.adBlockRepo.settings.collect { ad ->
+                runtime.webRegistry.updateAdBlockSettings(ad)
                 runtime.adBlockEngine.reloadFromDisk(ad)
             }
         }

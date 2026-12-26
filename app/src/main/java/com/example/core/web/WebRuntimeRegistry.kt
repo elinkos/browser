@@ -101,13 +101,41 @@ class WebRuntimeRegistry(
     private val liveViews = LinkedHashMap<String, AiSelectionWebView>(8, 0.75f, true)
     private val tabMeta = HashMap<String, TabRuntimeMeta>()
     private val appliedSettingsSignature = HashMap<WebView, String>()
+    private val consoleLogs = HashMap<String, ArrayDeque<String>>()
     private val allowedSslHosts = HashSet<String>()
     private val allowedExternalSchemes = HashSet<String>()
     private val blockedExternalSchemes = HashSet<String>()
     @Volatile private var currentExternalAppMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK
     @Volatile private var currentMediaSnifferEnabled: Boolean = false
     @Volatile private var currentPasswordVaultEnabled: Boolean = false
+    @Volatile private var currentAdBlockEnabled: Boolean = false
+    @Volatile private var currentAdBlockExceptions: Set<String> = emptySet()
     private var defaultUserAgent: String = ""
+
+    fun updateAdBlockSettings(adBlockSettings: AdBlockSettings) {
+        val wasEnabled = currentAdBlockEnabled
+        currentAdBlockEnabled = adBlockSettings.masterEnabled
+        currentAdBlockExceptions = adBlockSettings.exceptionHosts.toSet()
+        if (wasEnabled && !adBlockSettings.masterEnabled) {
+            // Clear any cached 0-byte blocked responses on the Main thread so turning AdBlock OFF restores sites immediately!
+            val views = synchronized(lock) { liveViews.values.toList() }
+            android.os.Handler(Looper.getMainLooper()).post {
+                views.forEach { runCatching { it.clearCache(false) } }
+            }
+        }
+    }
+
+    fun getConsoleLogs(tabId: String): List<String> = synchronized(lock) {
+        consoleLogs[tabId]?.toList().orEmpty()
+    }
+
+    private fun recordConsoleLog(tabId: String, line: String) {
+        synchronized(lock) {
+            val deque = consoleLogs.getOrPut(tabId) { ArrayDeque() }
+            if (deque.size >= 40) deque.removeFirst()
+            deque.addLast(line)
+        }
+    }
 
     fun allowSslHostForSession(host: String) {
         if (host.isNotBlank()) {
@@ -403,6 +431,9 @@ class WebRuntimeRegistry(
                 safeBrowsingEnabled = settings.safeBrowsingEnabled
             }
         }
+        // Keep initial live AdBlock flags synced before first request fires
+        currentAdBlockEnabled = adBlockSettings.masterEnabled
+        currentAdBlockExceptions = adBlockSettings.exceptionHosts.toSet()
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
@@ -509,7 +540,7 @@ class WebRuntimeRegistry(
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val isReadingHost = request.url.host == READING_VIRTUAL_HOST
-                if (!isReadingHost && !currentMediaSnifferEnabled && !adBlockSettings.masterEnabled) {
+                if (!isReadingHost && !currentMediaSnifferEnabled && !currentAdBlockEnabled) {
                     return null
                 }
                 val reqUrl = request.url.toString()
@@ -525,30 +556,50 @@ class WebRuntimeRegistry(
                 if (currentMediaSnifferEnabled && !request.isForMainFrame && isLikelyMediaUrl(reqUrl)) {
                     listener.onMediaSniffed(tabId, reqUrl)
                 }
-                if (adBlockSettings.masterEnabled && !request.isForMainFrame) {
+                if (currentAdBlockEnabled && !request.isForMainFrame) {
                     val pageHost = synchronized(lock) { UrlUtils.extractHost(tabMeta[tabId]?.currentUrl) }
-                    val blocked = adBlockEngine.compiledRules.shouldBlock(
-                        requestUrl = reqUrl,
-                        pageHost = pageHost,
-                        exceptionHosts = adBlockSettings.exceptionHosts.toSet()
-                    )
-                    if (blocked) {
-                        listener.onAdBlocked(tabId)
-                        val lowerPath = request.url.path?.lowercase().orEmpty()
-                        val mime = when {
-                            lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> "application/javascript"
-                            lowerPath.endsWith(".css") -> "text/css"
-                            else -> "text/plain"
+                    val reqHost = request.url.host?.lowercase().orEmpty()
+                    // Never block GitHub's own companion asset/API hosts (breaks React Suspense Releases/Packages/Contributors)
+                    val isGithubCompanion = pageHost.endsWith("github.com") && (
+                        reqHost.endsWith("github.com") ||
+                            reqHost.endsWith("githubassets.com") ||
+                            reqHost.endsWith("githubusercontent.com")
+                        )
+                    if (!isGithubCompanion) {
+                        val blocked = adBlockEngine.compiledRules.shouldBlock(
+                            requestUrl = reqUrl,
+                            pageHost = pageHost,
+                            exceptionHosts = currentAdBlockExceptions
+                        )
+                        if (blocked) {
+                            listener.onAdBlocked(tabId)
+                            val lowerPath = request.url.path?.lowercase().orEmpty()
+                            val mime = when {
+                                lowerPath.endsWith(".js") || lowerPath.endsWith(".mjs") -> "application/javascript"
+                                lowerPath.endsWith(".css") -> "text/css"
+                                else -> "text/plain"
+                            }
+                            return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
                         }
-                        return WebResourceResponse(mime, "utf-8", ByteArrayInputStream(ByteArray(0)))
                     }
                 }
                 return super.shouldInterceptRequest(view, request)
             }
 
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse
+            ) {
+                if (errorResponse.statusCode >= 400) {
+                    recordConsoleLog(tabId, "HTTP ${errorResponse.statusCode} ${request.url.host}${request.url.path}")
+                }
+            }
+
             override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
                 synchronized(lock) {
                     tabMeta[tabId]?.currentUrl = url
+                    consoleLogs[tabId]?.clear()
                 }
                 listener.onPageStarted(tabId, url)
                 listener.onNavigationStateChanged(tabId, view.canGoBack(), view.canGoForward(), url)
@@ -562,11 +613,13 @@ class WebRuntimeRegistry(
                 listener.onPageFinished(tabId, url, title)
                 listener.onNavigationStateChanged(tabId, view.canGoBack(), view.canGoForward(), url)
 
-                // Inject cosmetic AdBlock rules
-                if (adBlockSettings.masterEnabled) {
+                // Inject cosmetic AdBlock rules using live state (NOT stale closure!)
+                if (currentAdBlockEnabled) {
                     val host = UrlUtils.extractHost(url)
-                    adBlockEngine.compiledRules.buildElementHidingScript(host, adBlockSettings.exceptionHosts.toSet())?.let { js ->
-                        view.evaluateJavascript(js, null)
+                    if (!host.endsWith("github.com")) {
+                        adBlockEngine.compiledRules.buildElementHidingScript(host, currentAdBlockExceptions)?.let { js ->
+                            view.evaluateJavascript(js, null)
+                        }
                     }
                 }
 
@@ -705,6 +758,13 @@ class WebRuntimeRegistry(
                 listener.onProgressChanged(tabId, newProgress)
             }
 
+            override fun onConsoleMessage(consoleMessage: android.webkit.ConsoleMessage?): Boolean {
+                if (consoleMessage != null && consoleMessage.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) {
+                    recordConsoleLog(tabId, "JS ERROR: ${consoleMessage.message()} (${consoleMessage.sourceId()}:${consoleMessage.lineNumber()})")
+                }
+                return false
+            }
+
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (!title.isNullOrBlank()) {
                     listener.onTitleChanged(tabId, title)
@@ -817,7 +877,12 @@ class WebRuntimeRegistry(
         currentMediaSnifferEnabled = settings.mediaSnifferEnabled
         currentPasswordVaultEnabled = settings.passwordVaultEnabled
 
-        val baseUa = defaultUserAgent.ifBlank { webView.settings.userAgentString }
+        val rawBaseUa = defaultUserAgent.ifBlank { webView.settings.userAgentString }
+        // Strip "; wv" and "Version/4.0 " WebView markers so strict modern sites treat it as standard Chrome Mobile
+        val baseUa = rawBaseUa
+            .replace("; wv)", ")")
+            .replace("; wv;", ";")
+            .replace(Regex("""Version/\d+\.\d+\s+"""), "")
         val resolvedUa = when {
             !siteSettings?.customUserAgent.isNullOrBlank() -> siteSettings?.customUserAgent.orEmpty()
             effectiveDesktop -> DESKTOP_UA
