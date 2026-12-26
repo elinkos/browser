@@ -107,6 +107,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val multiThreadDownloads = runtime.multiThreadDownloader.tasks
 
+    val savedCredentials = runtime.passwordVaultRepo.credentials
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
     val syncConfig = runtime.syncConfigRepo.config
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), com.example.common.SyncConfig())
 
@@ -596,7 +599,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = _uiState.value.activeTab ?: return
         if (tab.isHome || tab.url.isBlank()) return
         val wv = runtime.webRegistry.getExisting(tab.id)
-        if (wv != null) {
+        val shouldArchive = settings.value.archiveBookmarkBody
+        if (shouldArchive && wv != null) {
             wv.evaluateJavascript("(function(){return (document.body&&document.body.innerText)||'';})()") { raw ->
                 val text = AiSelectionWebView.decodeJsString(raw)
                 viewModelScope.launch {
@@ -614,19 +618,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             viewModelScope.launch {
                 val added = runtime.bookmarkRepo.toggleBookmark(tab.title, tab.url)
                 markSyncPendingIfEnabled()
-                _uiState.update { it.copy(isActiveBookmarked = added) }
+                _uiState.update {
+                    it.copy(
+                        isActiveBookmarked = added,
+                        statusBannerMessage = if (added) "已加入书签" else "已从书签移除"
+                    )
+                }
             }
         }
     }
 
     fun toggleDesktopModeForActiveTab() {
         val tab = _uiState.value.activeTab ?: return
-        val next = !tab.desktopMode
-        updateTab(tab.id) { it.copy(desktopMode = next) }
+        val host = UrlUtils.extractHost(tab.url)
+        val currentEffective = siteSettingsMap.value[host]?.desktopMode ?: tab.desktopMode
+        setDesktopModeForActiveTab(!currentEffective)
+    }
+
+    fun setDesktopModeForActiveTab(enabled: Boolean) {
+        val tab = _uiState.value.activeTab ?: return
+        updateTab(tab.id) { it.copy(desktopMode = enabled) }
+        val host = UrlUtils.extractHost(tab.url)
+        val updatedSite = (siteSettingsMap.value[host] ?: SiteSettings(host = host)).copy(desktopMode = enabled)
+        if (host.isNotBlank()) {
+            viewModelScope.launch {
+                runtime.siteConfigRepo.updateSiteSettings(host) { it.copy(desktopMode = enabled) }
+            }
+        }
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
         val space = spacesState.value.spaces.find { it.id == tab.spaceId }
-        val host = UrlUtils.extractHost(tab.url)
-        runtime.webRegistry.applyRuntimeSettings(wv, space, tab.isIncognito, next, settings.value, siteSettingsMap.value[host])
+        runtime.webRegistry.applyRuntimeSettings(wv, space, tab.isIncognito, enabled, settings.value, updatedSite)
         wv.reload()
     }
 
@@ -645,12 +666,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(findQuery = query) }
         val tab = _uiState.value.activeTab ?: return
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
-        wv.setFindListener { activeOrdinal, numberOfMatches, _ ->
+        var jumped = false
+        wv.setFindListener { activeOrdinal, numberOfMatches, isDoneCounting ->
             _uiState.update {
                 it.copy(
                     findMatchIndex = if (numberOfMatches > 0) activeOrdinal + 1 else 0,
                     findMatchTotal = numberOfMatches
                 )
+            }
+            if (isDoneCounting && numberOfMatches > 0 && !jumped) {
+                jumped = true
+                wv.findNext(true)
             }
         }
         if (query.isEmpty()) wv.clearMatches() else wv.findAllAsync(query)
@@ -770,6 +796,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             translationCache.remove(tab.id)
             wv.evaluateJavascript(InPageTranslator.restoreOriginalJs, null)
         }
+        wv.evaluateJavascript(InPageTranslator.enableScrollAutoTranslateJs, null)
 
         val prevDone = if (continueExisting) (translationCache[tab.id]?.size ?: 0) else 0
         _uiState.update {
@@ -964,12 +991,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         createNewTab(target, select = true)
     }
 
-    fun captureScreenshot() {
+    fun captureScreenshot(longCapture: Boolean = false) {
         val tab = _uiState.value.activeTab ?: return
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
         viewModelScope.launch {
-            val file = PageCaptureService.saveScreenshot(getApplication(), wv, tab.title)
-            showBanner(if (file != null) "截图已保存：$file" else "截图失败")
+            val file = PageCaptureService.saveScreenshot(getApplication(), wv, tab.title, longCapture)
+            showBanner(if (file != null) "${if (longCapture) "长截图" else "截图"}已保存：$file" else "截图失败")
         }
     }
 
@@ -1282,6 +1309,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     addressInput = url,
                     blockedOnPageCount = 0,
                     sniffedMedia = emptyList(),
+                    vaultAutofillOffer = null,
                     translationState = TranslationUiState()
                 )
             }
@@ -1544,7 +1572,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 rawUrl = resolvedUrl,
                 overrideFileName = customFileName,
                 mimeType = pending.mimeType,
-                threads = 4
+                threads = settings.value.downloadThreadCount
             )
             if (task != null) {
                 showBanner("已开启多线程下载：${task.fileName}")
@@ -1675,6 +1703,82 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearSniffedMedia() {
         _uiState.update { it.copy(sniffedMedia = emptyList()) }
+    }
+
+    override fun onPasswordSubmitted(tabId: String, host: String, username: String, password: String) {
+        if (!settings.value.passwordVaultEnabled) return
+        val cleanHost = host.lowercase()
+        val existing = savedCredentials.value.find {
+            it.host == cleanHost && it.username == username && it.decryptedPassword() == password
+        }
+        if (existing != null) return
+        _uiState.update {
+            it.copy(pendingSavePassword = PendingSavePasswordPrompt(cleanHost, username, password))
+        }
+    }
+
+    fun confirmSavePassword() {
+        val pending = _uiState.value.pendingSavePassword ?: return
+        _uiState.update { it.copy(pendingSavePassword = null) }
+        viewModelScope.launch {
+            runtime.passwordVaultRepo.saveCredential(pending.host, pending.username, pending.plainPassword)
+            showBanner("已加密保存到内置密码保险箱")
+        }
+    }
+
+    fun dismissSavePassword() {
+        _uiState.update { it.copy(pendingSavePassword = null) }
+    }
+
+    override fun onPasswordFieldDetected(tabId: String, host: String) {
+        if (!settings.value.passwordVaultEnabled) return
+        if (tabId != _uiState.value.activeTabId) return
+        val match = savedCredentials.value.firstOrNull { it.host.equals(host, true) } ?: return
+        _uiState.update {
+            it.copy(vaultAutofillOffer = VaultAutofillOffer(match.host, match.username, match.id))
+        }
+    }
+
+    fun applyVaultAutofill() {
+        val offer = _uiState.value.vaultAutofillOffer ?: return
+        _uiState.update { it.copy(vaultAutofillOffer = null) }
+        val cred = savedCredentials.value.find { it.id == offer.credentialId } ?: return
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        val u = cred.username.replace("\\", "\\\\").replace("'", "\\'")
+        val p = cred.decryptedPassword().replace("\\", "\\\\").replace("'", "\\'")
+        wv.evaluateJavascript(
+            """
+            (function(){
+              var pw = document.querySelector('input[type="password"]');
+              if (pw) {
+                pw.value = '$p';
+                pw.dispatchEvent(new Event('input', {bubbles:true}));
+                pw.dispatchEvent(new Event('change', {bubbles:true}));
+              }
+              var u = document.querySelector('input[type="email"],input[name*="user" i],input[name*="mail" i],input[name*="phone" i],input[type="text"]');
+              if (u && '$u') {
+                u.value = '$u';
+                u.dispatchEvent(new Event('input', {bubbles:true}));
+                u.dispatchEvent(new Event('change', {bubbles:true}));
+              }
+            })();
+            """.trimIndent(),
+            null
+        )
+        showBanner("已填入保存的账号密码")
+    }
+
+    fun dismissVaultAutofillOffer() {
+        _uiState.update { it.copy(vaultAutofillOffer = null) }
+    }
+
+    override fun onScrollTranslateRequested(tabId: String) {
+        if (tabId != _uiState.value.activeTabId) return
+        val ts = _uiState.value.translationState
+        if (ts.active && !ts.loading && ts.remainingCount > 0) {
+            translateMoreSegments()
+        }
     }
 
     override fun onRendererCrashed(tabId: String, didCrash: Boolean) {

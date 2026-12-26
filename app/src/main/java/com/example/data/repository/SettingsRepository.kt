@@ -35,6 +35,11 @@ data class BrowserSettings(
     val fullscreenOrientation: FullscreenOrientation = FullscreenOrientation.LANDSCAPE,
     val externalAppLaunchMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK,
     val mediaSnifferEnabled: Boolean = false,
+    val archiveBookmarkBody: Boolean = false,
+    val passwordVaultEnabled: Boolean = false,
+    val downloadThreadCount: Int = 4,
+    val downloadWifiOnly: Boolean = false,
+    val appIconStyle: String = "jade",
     val pageZoomPercent: Int = 100,
     val edgeSwipeGestures: Boolean = false,
     val lowMemoryMode: Boolean = false,
@@ -72,6 +77,11 @@ class SettingsRepository(private val context: Context) {
         val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
         val EXTERNAL_APP_LAUNCH_MODE = stringPreferencesKey("external_app_launch_mode")
         val MEDIA_SNIFFER_ENABLED = booleanPreferencesKey("media_sniffer_enabled")
+        val ARCHIVE_BOOKMARK_BODY = booleanPreferencesKey("archive_bookmark_body")
+        val PASSWORD_VAULT_ENABLED = booleanPreferencesKey("password_vault_enabled")
+        val DOWNLOAD_THREAD_COUNT = intPreferencesKey("download_thread_count")
+        val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+        val APP_ICON_STYLE = stringPreferencesKey("app_icon_style")
         val PAGE_ZOOM = intPreferencesKey("page_zoom")
         val EDGE_GESTURES = booleanPreferencesKey("edge_gestures")
         val LOW_MEMORY = booleanPreferencesKey("low_memory")
@@ -109,6 +119,11 @@ class SettingsRepository(private val context: Context) {
             fullscreenOrientation = FullscreenOrientation.fromId(prefs[Keys.FULLSCREEN_ORIENTATION]),
             externalAppLaunchMode = ExternalAppLaunchMode.fromId(prefs[Keys.EXTERNAL_APP_LAUNCH_MODE]),
             mediaSnifferEnabled = prefs[Keys.MEDIA_SNIFFER_ENABLED] ?: false,
+            archiveBookmarkBody = prefs[Keys.ARCHIVE_BOOKMARK_BODY] ?: false,
+            passwordVaultEnabled = prefs[Keys.PASSWORD_VAULT_ENABLED] ?: false,
+            downloadThreadCount = (prefs[Keys.DOWNLOAD_THREAD_COUNT] ?: 4).coerceIn(1, 8),
+            downloadWifiOnly = prefs[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
+            appIconStyle = prefs[Keys.APP_ICON_STYLE] ?: "jade",
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM] ?: 100).coerceIn(50, 200),
             edgeSwipeGestures = prefs[Keys.EDGE_GESTURES] ?: false,
             lowMemoryMode = prefs[Keys.LOW_MEMORY] ?: false,
@@ -186,6 +201,11 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.FULLSCREEN_ORIENTATION] = next.fullscreenOrientation.id
             prefs[Keys.EXTERNAL_APP_LAUNCH_MODE] = next.externalAppLaunchMode.id
             prefs[Keys.MEDIA_SNIFFER_ENABLED] = next.mediaSnifferEnabled
+            prefs[Keys.ARCHIVE_BOOKMARK_BODY] = next.archiveBookmarkBody
+            prefs[Keys.PASSWORD_VAULT_ENABLED] = next.passwordVaultEnabled
+            prefs[Keys.DOWNLOAD_THREAD_COUNT] = next.downloadThreadCount.coerceIn(1, 8)
+            prefs[Keys.DOWNLOAD_WIFI_ONLY] = next.downloadWifiOnly
+            prefs[Keys.APP_ICON_STYLE] = next.appIconStyle
             prefs[Keys.PAGE_ZOOM] = next.pageZoomPercent.coerceIn(50, 200)
             prefs[Keys.EDGE_GESTURES] = next.edgeSwipeGestures
             prefs[Keys.LOW_MEMORY] = next.lowMemoryMode

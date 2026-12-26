@@ -11,6 +11,7 @@ import com.example.data.repository.AiSettingsRepository
 import com.example.data.repository.BookmarkRepository
 import com.example.data.repository.DownloadRepository
 import com.example.data.repository.HistoryRepository
+import com.example.data.repository.PasswordVaultRepository
 import com.example.data.repository.ReadingListRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.ShortcutRepository
@@ -46,6 +47,7 @@ class BrowserAppRuntime(context: Context) {
     val siteConfigRepo = SiteConfigRepository(appContext)
     val adBlockRepo = AdBlockRepository(appContext)
     val syncConfigRepo = SyncConfigRepository(appContext)
+    val passwordVaultRepo = PasswordVaultRepository(appContext)
 
     val bookmarkRepo = BookmarkRepository(database.bookmarkDao(), database.bookmarkArchiveDao())
     val historyRepo = HistoryRepository(database.historyDao(), database.searchHistoryDao())

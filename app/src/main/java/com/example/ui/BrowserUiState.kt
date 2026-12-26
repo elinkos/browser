@@ -99,6 +99,18 @@ data class PendingExternalAppRequest(
     val fallbackUrl: String?
 )
 
+data class PendingSavePasswordPrompt(
+    val host: String,
+    val username: String,
+    val plainPassword: String
+)
+
+data class VaultAutofillOffer(
+    val host: String,
+    val username: String,
+    val credentialId: String
+)
+
 data class AiSheetState(
     val visible: Boolean = false,
     val isSpeedReadTab: Boolean = false,
@@ -164,6 +176,8 @@ data class BrowserUiState(
     val pendingFileChooser: PendingFileChooser? = null,
     val pendingDownload: PendingDownloadRequest? = null,
     val pendingExternalApp: PendingExternalAppRequest? = null,
+    val pendingSavePassword: PendingSavePasswordPrompt? = null,
+    val vaultAutofillOffer: VaultAutofillOffer? = null,
     val pageSourceModalText: String? = null,
     val readerState: ReaderUiState = ReaderUiState(),
     val aiSheet: AiSheetState = AiSheetState(),

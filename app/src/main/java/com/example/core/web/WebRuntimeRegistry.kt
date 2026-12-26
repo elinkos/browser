@@ -85,6 +85,9 @@ interface WebEventListener {
     fun onLongPressHit(type: Int, extra: String)
     fun onVideoDetected(tabId: String, hasVideo: Boolean)
     fun onMediaSniffed(tabId: String, url: String, mimeHint: String = "")
+    fun onPasswordSubmitted(tabId: String, host: String, username: String, password: String)
+    fun onPasswordFieldDetected(tabId: String, host: String)
+    fun onScrollTranslateRequested(tabId: String)
     fun onRendererCrashed(tabId: String, didCrash: Boolean)
 }
 
@@ -103,6 +106,7 @@ class WebRuntimeRegistry(
     private val blockedExternalSchemes = HashSet<String>()
     @Volatile private var currentExternalAppMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK
     @Volatile private var currentMediaSnifferEnabled: Boolean = false
+    @Volatile private var currentPasswordVaultEnabled: Boolean = false
     private var defaultUserAgent: String = ""
 
     fun allowSslHostForSession(host: String) {
@@ -435,6 +439,40 @@ class WebRuntimeRegistry(
             )
         }
 
+        webView.addJavascriptInterface(
+            object {
+                @android.webkit.JavascriptInterface
+                fun saveCred(host: String, user: String, pass: String) {
+                    if (currentPasswordVaultEnabled && pass.isNotBlank()) {
+                        android.os.Handler(Looper.getMainLooper()).post {
+                            listener.onPasswordSubmitted(tabId, host, user, pass)
+                        }
+                    }
+                }
+
+                @android.webkit.JavascriptInterface
+                fun foundPasswordField(host: String) {
+                    if (currentPasswordVaultEnabled) {
+                        android.os.Handler(Looper.getMainLooper()).post {
+                            listener.onPasswordFieldDetected(tabId, host)
+                        }
+                    }
+                }
+            },
+            "CsciVaultBridge"
+        )
+        webView.addJavascriptInterface(
+            object {
+                @android.webkit.JavascriptInterface
+                fun requestMore() {
+                    android.os.Handler(Looper.getMainLooper()).post {
+                        listener.onScrollTranslateRequested(tabId)
+                    }
+                }
+            },
+            "CsciTranslateBridge"
+        )
+
         webView.setOnLongClickListener {
             val hit = webView.hitTestResult
             if (hit.type != WebView.HitTestResult.UNKNOWN_TYPE && !hit.extra.isNullOrBlank()) {
@@ -470,8 +508,12 @@ class WebRuntimeRegistry(
             }
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val isReadingHost = request.url.host == READING_VIRTUAL_HOST
+                if (!isReadingHost && !currentMediaSnifferEnabled && !adBlockSettings.masterEnabled) {
+                    return null
+                }
                 val reqUrl = request.url.toString()
-                if (request.url.host == READING_VIRTUAL_HOST) {
+                if (isReadingHost) {
                     val fileName = request.url.lastPathSegment ?: return null
                     val file = File(readingSnapshotsDir, fileName)
                     if (file.exists() && file.canonicalPath.startsWith(readingSnapshotsDir.canonicalPath)) {
@@ -536,6 +578,11 @@ class WebRuntimeRegistry(
                     .forEach { script ->
                         view.evaluateJavascript(script.code, null)
                     }
+
+                // Optional lightweight local password vault hook
+                if (currentPasswordVaultEnabled) {
+                    view.evaluateJavascript(PASSWORD_VAULT_HOOK_JS, null)
+                }
 
                 // Detect <video> tags for playback speed menu & keep videos playable inline/fullscreen
                 view.evaluateJavascript(
@@ -768,6 +815,7 @@ class WebRuntimeRegistry(
         val block3p = siteSettings?.blockThirdPartyCookiesOverride ?: settings.blockThirdPartyCookies
         currentExternalAppMode = settings.externalAppLaunchMode
         currentMediaSnifferEnabled = settings.mediaSnifferEnabled
+        currentPasswordVaultEnabled = settings.passwordVaultEnabled
 
         val baseUa = defaultUserAgent.ifBlank { webView.settings.userAgentString }
         val resolvedUa = when {
@@ -903,5 +951,30 @@ class WebRuntimeRegistry(
             if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
             return MEDIA_EXT_REGEX.containsMatchIn(url)
         }
+
+        private val PASSWORD_VAULT_HOOK_JS = """
+            (function(){
+              if (window.__csciVaultHooked) return;
+              window.__csciVaultHooked = true;
+              try {
+                var host = location.hostname || '';
+                if (!host || !window.CsciVaultBridge) return;
+                if (document.querySelector('input[type="password"]')) {
+                  window.CsciVaultBridge.foundPasswordField(host);
+                }
+                document.addEventListener('submit', function(e){
+                  try {
+                    var form = e.target;
+                    if (!form) return;
+                    var pw = form.querySelector('input[type="password"]');
+                    if (!pw || !pw.value) return;
+                    var userEl = form.querySelector('input[type="email"],input[name*="user" i],input[name*="mail" i],input[name*="phone" i],input[type="text"]');
+                    var user = userEl ? (userEl.value || '') : '';
+                    window.CsciVaultBridge.saveCred(host, user, pw.value);
+                  } catch (_) {}
+                }, true);
+              } catch (_) {}
+            })();
+        """.trimIndent()
     }
 }

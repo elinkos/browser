@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.webkit.WebView
 import com.example.app.BrowserAppRuntime
 import com.example.common.CrashLogManager
 
@@ -12,6 +13,7 @@ class CsciApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        runCatching { WebView.enableSlowWholeDocumentDraw() }
         CrashLogManager(this).installUncaughtHandler()
         runtime = BrowserAppRuntime(this)
     }

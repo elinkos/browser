@@ -635,7 +635,47 @@ fun DownloadsScreen(
                                 Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                             }
                             if (task.savedLocation.isNotBlank()) {
-                                Text("已保存：${task.savedLocation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "已保存：${task.savedLocation}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (task.savedUri.isNotBlank()) {
+                                        val isApk = task.fileName.endsWith(".apk", true)
+                                        TextButton(onClick = {
+                                            runCatching {
+                                                val uri = if (task.savedUri.startsWith("content://")) {
+                                                    android.net.Uri.parse(task.savedUri)
+                                                } else {
+                                                    androidx.core.content.FileProvider.getUriForFile(
+                                                        context,
+                                                        "${context.packageName}.fileprovider",
+                                                        java.io.File(task.savedUri)
+                                                    )
+                                                }
+                                                val mime = if (isApk) "application/vnd.android.package-archive"
+                                                else task.mimeType.ifBlank { "*/*" }
+                                                val intent = Intent(Intent.ACTION_VIEW).apply {
+                                                    setDataAndType(uri, mime)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                }
+                                                context.startActivity(intent)
+                                            }.onFailure {
+                                                viewModel.showBanner("无法直接打开文件：${it.message ?: "请检查安装未知应用权限"}")
+                                            }
+                                        }) {
+                                            Text(if (isApk) "安装" else "打开")
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -683,7 +723,7 @@ fun DownloadsScreen(
     if (showNewDownloadDialog) {
         var urlInput by remember { mutableStateOf("") }
         var nameInput by remember { mutableStateOf("") }
-        var threads by remember { mutableStateOf(4) }
+        var threads by remember { mutableStateOf(viewModel.settings.value.downloadThreadCount) }
         AlertDialog(
             onDismissRequest = { showNewDownloadDialog = false },
             title = { Text("新建多线程下载") },

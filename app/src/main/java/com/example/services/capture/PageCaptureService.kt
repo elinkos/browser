@@ -27,8 +27,8 @@ import kotlin.coroutines.resume
 
 object PageCaptureService {
 
-    suspend fun saveScreenshot(context: Context, webView: WebView, title: String): String? {
-        val bitmap = captureWebViewBitmap(webView) ?: return null
+    suspend fun saveScreenshot(context: Context, webView: WebView, title: String, longCapture: Boolean = false): String? {
+        val bitmap = captureWebViewBitmap(webView, longCapture) ?: return null
         val fileName = "${UrlUtils.sanitizeFilename(title)}_${System.currentTimeMillis()}.png"
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -58,20 +58,20 @@ object PageCaptureService {
         }
     }
 
-    private fun captureWebViewBitmap(webView: WebView): Bitmap? {
+    private fun captureWebViewBitmap(webView: WebView, longCapture: Boolean): Bitmap? {
         val width = webView.width.coerceAtLeast(1)
         val viewportHeight = webView.height.coerceAtLeast(1)
-        val contentHeightPx = (webView.contentHeight * webView.scale).toInt().coerceAtLeast(viewportHeight)
-        val maxPixels = 12_000_000L
-        val targetHeight = if (width.toLong() * contentHeightPx.toLong() > maxPixels) {
-            viewportHeight
+        val targetHeight = if (longCapture) {
+            val contentHeightPx = (webView.contentHeight * webView.scale).toInt().coerceAtLeast(viewportHeight)
+            val maxHeightPx = (24_000_000L / width.toLong()).toInt().coerceAtLeast(viewportHeight)
+            contentHeightPx.coerceAtMost(maxHeightPx)
         } else {
-            contentHeightPx
+            viewportHeight
         }
         return runCatching {
             val bitmap = Bitmap.createBitmap(width, targetHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            if (targetHeight == viewportHeight) {
+            if (!longCapture) {
                 canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
             }
             webView.draw(canvas)

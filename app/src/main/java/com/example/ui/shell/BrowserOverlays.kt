@@ -645,22 +645,27 @@ fun AiAssistantSheet(
 
 @Composable
 fun PageSourceDialog(sourceText: String, onCopy: (String) -> Unit, onDismiss: () -> Unit) {
+    val lines = remember(sourceText) {
+        sourceText.split('\n').take(2500)
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("网页源码 (${sourceText.length} 字符)") },
         text = {
-            Box(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(360.dp)
-                    .verticalScroll(rememberScrollState())
+                    .height(380.dp)
             ) {
-                Text(
-                    text = sourceText,
-                    fontFamily = MonoFontFamily,
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp
-                )
+                itemsIndexed(lines) { idx, line ->
+                    Text(
+                        text = "${idx + 1}  ${line.take(300)}",
+                        fontFamily = MonoFontFamily,
+                        fontSize = 10.5.sp,
+                        lineHeight = 15.sp,
+                        maxLines = 4
+                    )
+                }
             }
         },
         confirmButton = {

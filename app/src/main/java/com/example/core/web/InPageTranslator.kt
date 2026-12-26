@@ -141,9 +141,30 @@ object InPageTranslator {
         """.trimIndent()
     }
 
+    val enableScrollAutoTranslateJs: String = """
+        (function(){
+          try {
+            window.__csciAutoTrOn = true;
+            if (window.__csciAutoTrHooked) return;
+            window.__csciAutoTrHooked = true;
+            var timer = null;
+            window.addEventListener('scroll', function(){
+              if (!window.__csciAutoTrOn) return;
+              if (timer) clearTimeout(timer);
+              timer = setTimeout(function(){
+                if (window.__csciAutoTrOn && window.CsciTranslateBridge) {
+                  window.CsciTranslateBridge.requestMore();
+                }
+              }, 420);
+            }, { passive: true });
+          } catch (e) {}
+        })();
+    """.trimIndent()
+
     val restoreOriginalJs: String = """
         (function(){
           try {
+            window.__csciAutoTrOn = false;
             document.querySelectorAll('[data-csci-tr="1"]').forEach(function(n){ n.remove(); });
             document.querySelectorAll('[data-csci-done]').forEach(function(n){ n.removeAttribute('data-csci-done'); });
             if (window.__csciOrig) {

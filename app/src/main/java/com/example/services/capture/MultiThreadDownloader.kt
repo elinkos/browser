@@ -50,7 +50,8 @@ data class MultiThreadDownloadTask(
     val supportsRange: Boolean = false,
     val status: DownloadTaskStatus = DownloadTaskStatus.PENDING,
     val errorMessage: String? = null,
-    val savedLocation: String = ""
+    val savedLocation: String = "",
+    val savedUri: String = ""
 ) {
     val progressPercent: Int
         get() = if (totalBytes > 0) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
@@ -229,7 +230,7 @@ class MultiThreadDownloader(private val context: Context) {
                     }
                 }
             }
-            val savedLoc = exportMergedToDownloads(current.fileName, current.mimeType, listOf(partFile))
+            val saved = exportMergedToDownloads(current.fileName, current.mimeType, listOf(partFile))
             cleanupParts(taskId)
             updateTask(taskId) {
                 it.copy(
@@ -237,7 +238,8 @@ class MultiThreadDownloader(private val context: Context) {
                     downloadedBytes = if (totalLen > 0) totalLen else downloadedCounter.get(),
                     totalBytes = if (totalLen > 0) totalLen else downloadedCounter.get(),
                     speedBytesPerSec = 0L,
-                    savedLocation = savedLoc
+                    savedLocation = saved.first,
+                    savedUri = saved.second
                 )
             }
         } else {
@@ -279,21 +281,24 @@ class MultiThreadDownloader(private val context: Context) {
                 }.awaitAll()
             }
 
-            val savedLoc = exportMergedToDownloads(current.fileName, current.mimeType, partFiles)
+            val saved = exportMergedToDownloads(current.fileName, current.mimeType, partFiles)
             cleanupParts(taskId)
             updateTask(taskId) {
                 it.copy(
                     status = DownloadTaskStatus.COMPLETED,
                     downloadedBytes = totalLen,
                     speedBytesPerSec = 0L,
-                    savedLocation = savedLoc
+                    savedLocation = saved.first,
+                    savedUri = saved.second
                 )
             }
         }
     }
 
-    private fun exportMergedToDownloads(fileName: String, mimeType: String, parts: List<File>): String {
-        val safeMime = mimeType.ifBlank { "application/octet-stream" }
+    private fun exportMergedToDownloads(fileName: String, mimeType: String, parts: List<File>): Pair<String, String> {
+        val safeMime = mimeType.ifBlank {
+            if (fileName.endsWith(".apk", true)) "application/vnd.android.package-archive" else "application/octet-stream"
+        }
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -307,7 +312,7 @@ class MultiThreadDownloader(private val context: Context) {
                     if (p.exists()) p.inputStream().use { inp -> inp.copyTo(out) }
                 }
             } ?: error("无法写入下载文件")
-            "Downloads/CSCI/$fileName"
+            "Downloads/CSCI/$fileName" to uri.toString()
         } else {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CSCI").apply { mkdirs() }
             val dest = File(dir, fileName)
@@ -316,7 +321,7 @@ class MultiThreadDownloader(private val context: Context) {
                     if (p.exists()) p.inputStream().use { inp -> inp.copyTo(out) }
                 }
             }
-            dest.absolutePath
+            dest.absolutePath to dest.absolutePath
         }
     }
 

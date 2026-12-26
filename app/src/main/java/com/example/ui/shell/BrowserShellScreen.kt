@@ -161,6 +161,7 @@ fun BrowserShellScreen(
     var showSiteSecuritySheet by remember { mutableStateOf(false) }
     var showVideoSpeedSheet by remember { mutableStateOf(false) }
     var showMediaSnifferSheet by remember { mutableStateOf(false) }
+    var showScreenshotChoiceDialog by remember { mutableStateOf(false) }
     var showAddShortcutDialog by remember { mutableStateOf(false) }
 
     val activeTab = ui.activeTab
@@ -360,6 +361,39 @@ fun BrowserShellScreen(
                             )
                         }
 
+                        // One-tap built-in Password Vault autofill bar
+                        ui.vaultAutofillOffer?.let { offer ->
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                tonalElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        text = "填入 ${offer.username.ifBlank { offer.host }} 的密码",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = viewModel::applyVaultAutofill) {
+                                        Text("填入")
+                                    }
+                                    IconButton(onClick = viewModel::dismissVaultAutofillOffer, modifier = Modifier.size(30.dp)) {
+                                        Icon(Icons.Default.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+
                         // Floating exit-landscape chip when manual full-screen landscape is active
                         if (ui.forceLandscape && ui.fullscreenView == null) {
                             Surface(
@@ -467,7 +501,7 @@ fun BrowserShellScreen(
     if (showMenuSheet) {
         BrowserMenuSheet(
             isHome = activeTab?.isHome ?: true,
-            desktopMode = activeTab?.desktopMode ?: false,
+            desktopMode = activeTab?.let { t -> siteSettingsMap[UrlUtils.extractHost(t.url)]?.desktopMode ?: t.desktopMode } ?: false,
             forceLandscape = ui.forceLandscape,
             translationActive = ui.translationState.active,
             mediaSnifferEnabled = settings.mediaSnifferEnabled,
@@ -501,7 +535,7 @@ fun BrowserShellScreen(
             onScanQr = onNavigateScanQr,
             onSaveOffline = viewModel::saveOfflinePage,
             onSaveReadingList = viewModel::saveToReadingList,
-            onScreenshot = viewModel::captureScreenshot,
+            onScreenshot = { showScreenshotChoiceDialog = true },
             onViewSource = viewModel::viewPageSource,
             onPinShortcut = viewModel::pinCurrentPageToHome,
             onShare = { activeTab?.url?.let { viewModel.shareUrl(context, it, activeTab.title) } },
@@ -555,6 +589,45 @@ fun BrowserShellScreen(
 
     ui.pendingPermission?.let { pending ->
         WebPermissionDialog(pending = pending, onDecision = viewModel::resolvePendingPermission)
+    }
+
+    ui.pendingSavePassword?.let { save ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissSavePassword,
+            title = { Text("保存账号密码？") },
+            text = {
+                Text(
+                    text = "检测到您在 ${save.host} 提交了登录表单（账号：${save.username.ifBlank { "未填写" }}）。\n是否加密保存到本机内置密码保险箱？",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(onClick = viewModel::confirmSavePassword) { Text("保存") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissSavePassword) { Text("暂不保存") }
+            }
+        )
+    }
+
+    if (showScreenshotChoiceDialog) {
+        AlertDialog(
+            onDismissRequest = { showScreenshotChoiceDialog = false },
+            title = { Text("选择截图方式") },
+            text = { Text("整页长截图会截取完整网页内容（超长页面会自动限制最大高度以防内存溢出）。") },
+            confirmButton = {
+                Button(onClick = {
+                    showScreenshotChoiceDialog = false
+                    viewModel.captureScreenshot(longCapture = true)
+                }) { Text("整页长截图") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showScreenshotChoiceDialog = false
+                    viewModel.captureScreenshot(longCapture = false)
+                }) { Text("当前屏幕") }
+            }
+        )
     }
 
     ui.pendingExternalApp?.let { pending ->
@@ -647,6 +720,10 @@ fun BrowserShellScreen(
             globalBlock3p = settings.blockThirdPartyCookies,
             globalAutoplay = settings.autoplayAllowed,
             onUpdate = { transform ->
+                val updated = transform(currentSite)
+                if (updated.desktopMode != currentSite.desktopMode) {
+                    viewModel.setDesktopModeForActiveTab(updated.desktopMode)
+                }
                 scope.launch { viewModel.runtime.siteConfigRepo.updateSiteSettings(host, transform) }
             },
             onReset = {

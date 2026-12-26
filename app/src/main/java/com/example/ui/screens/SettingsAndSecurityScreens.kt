@@ -127,6 +127,9 @@ fun SettingsScreen(
     var showHomepageDialog by remember { mutableStateOf(false) }
     var showUaDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
+    var showVaultDialog by remember { mutableStateOf(false) }
+    var showIconStyleDialog by remember { mutableStateOf(false) }
+    val savedCredentials by viewModel.savedCredentials.collectAsStateWithLifecycle()
 
     val versionName = remember {
         runCatching {
@@ -244,6 +247,20 @@ fun SettingsScreen(
                             testTag = "settings_theme_accent"
                         )
                     }
+                    if (matchesSearch("图标", "icon", "风格", "样式")) {
+                        val styleLabel = when (settings.appIconStyle) {
+                            "blue" -> "午夜海蓝"
+                            "ink" -> "素墨黑白"
+                            else -> "极简翡翠"
+                        }
+                        SettingsItem(
+                            title = "应用图标风格",
+                            subtitle = "切换后桌面图标会在几秒内刷新",
+                            trailingText = styleLabel,
+                            leadingIcon = Icons.Default.Palette,
+                            onClick = { showIconStyleDialog = true }
+                        )
+                    }
                     if (matchesSearch("地址栏置底", "底栏", "bottom")) {
                         SettingsSwitchItem(
                             title = stringResource(R.string.settings_bottom_address_bar),
@@ -324,6 +341,32 @@ fun SettingsScreen(
                             onCheckedChange = { c -> viewModel.setMediaSnifferEnabled(c) }
                         )
                     }
+                    if (matchesSearch("书签", "归档", "全文搜索")) {
+                        SettingsSwitchItem(
+                            title = "添加书签时归档正文",
+                            subtitle = "开启后可搜索书签内文，但会增加收藏耗时与本地空间占用",
+                            checked = settings.archiveBookmarkBody,
+                            onCheckedChange = { c -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(archiveBookmarkBody = c) } } }
+                        )
+                    }
+                    if (matchesSearch("下载", "线程", "并发", "wifi")) {
+                        SettingsItem(
+                            title = "默认下载线程数",
+                            subtitle = "线程越多大文件越快，但过高可能触发服务器限流或耗电增加（点击切换 1/2/4/8）",
+                            trailingText = "${settings.downloadThreadCount} 线程",
+                            onClick = {
+                                val options = listOf(1, 2, 4, 8)
+                                val next = options[(options.indexOf(settings.downloadThreadCount) + 1) % options.size]
+                                scope.launch { viewModel.runtime.settingsRepo.update { it.copy(downloadThreadCount = next) } }
+                            }
+                        )
+                        SettingsSwitchItem(
+                            title = "仅 Wi-Fi 下载提示",
+                            subtitle = "开启后可避免在移动数据下误下大文件耗费流量",
+                            checked = settings.downloadWifiOnly,
+                            onCheckedChange = { c -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(downloadWifiOnly = c) } } }
+                        )
+                    }
                     if (matchesSearch("User-Agent", "UA", "桌面版")) {
                         SettingsItem(
                             title = "全局 User-Agent",
@@ -363,6 +406,20 @@ fun SettingsScreen(
                     if (!isSearching) SectionHeader("拦截与安全")
                     if (matchesSearch("广告与内容过滤", "ABP", "广告拦截", "adblock")) {
                         SettingsItem(title = stringResource(R.string.settings_adblock), leadingIcon = Icons.Default.Shield, onClick = onOpenAdBlock)
+                    }
+                    if (matchesSearch("密码", "保险箱", "保存密码", "自动填充", "vault")) {
+                        SettingsSwitchItem(
+                            title = "内置本地密码保险箱",
+                            subtitle = "默认关闭；开启后使用 Android Keystore 加密保存并提示一键填入",
+                            checked = settings.passwordVaultEnabled,
+                            onCheckedChange = { c -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(passwordVaultEnabled = c) } } }
+                        )
+                        SettingsItem(
+                            title = "管理已保存密码",
+                            trailingText = "${savedCredentials.size} 条",
+                            leadingIcon = Icons.Default.Security,
+                            onClick = { showVaultDialog = true }
+                        )
                     }
                     if (matchesSearch("站点权限", "相机", "定位", "麦克风", "permission")) {
                         SettingsItem(title = stringResource(R.string.settings_permissions), leadingIcon = Icons.Default.Security, onClick = onOpenPermissions)
@@ -728,6 +785,103 @@ fun SettingsScreen(
                     showUaDialog = false
                 }) { Text(stringResource(R.string.action_save)) }
             }
+        )
+    }
+
+    if (showIconStyleDialog) {
+        val iconOptions = listOf(
+            "jade" to "极简翡翠（扁平浏览器窗口）",
+            "blue" to "午夜海蓝（扁平极简地球）",
+            "ink" to "素墨黑白（高对比极简风）"
+        )
+        AlertDialog(
+            onDismissRequest = { showIconStyleDialog = false },
+            title = { Text("选择应用图标风格") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    iconOptions.forEach { (id, label) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    scope.launch {
+                                        viewModel.runtime.settingsRepo.update { it.copy(appIconStyle = id) }
+                                    }
+                                    applyLauncherIconStyle(context, id)
+                                    showIconStyleDialog = false
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = settings.appIconStyle == id, onClick = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text(label, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "提示：切换图标时部分手机桌面会短暂闪烁或刷新应用入口。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIconStyleDialog = false }) { Text(stringResource(R.string.action_close)) }
+            }
+        )
+    }
+
+    if (showVaultDialog) {
+        AlertDialog(
+            onDismissRequest = { showVaultDialog = false },
+            title = { Text("已保存密码 (${savedCredentials.size})") },
+            text = {
+                if (savedCredentials.isEmpty()) {
+                    Text("暂无保存的账号密码。开启「内置本地密码保险箱」后登录网页即可提示保存。", style = MaterialTheme.typography.bodySmall)
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().height(280.dp)) {
+                        items(savedCredentials, key = { it.id }) { cred ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(cred.host, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = cred.username.ifBlank { "(无用户名)" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Password", cred.decryptedPassword()))
+                                    viewModel.showBanner("已复制 ${cred.host} 的密码")
+                                }) { Text("复制") }
+                                IconButton(onClick = {
+                                    scope.launch { viewModel.runtime.passwordVaultRepo.deleteCredential(cred.id) }
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVaultDialog = false }) { Text(stringResource(R.string.action_close)) }
+            },
+            dismissButton = if (savedCredentials.isNotEmpty()) {
+                {
+                    TextButton(onClick = {
+                        scope.launch { viewModel.runtime.passwordVaultRepo.clearAll() }
+                    }) { Text("清空全部", color = MaterialTheme.colorScheme.error) }
+                }
+            } else null
         )
     }
 
@@ -1116,5 +1270,22 @@ fun PermissionsScreen(
                 }
             }
         }
+    }
+}
+private fun applyLauncherIconStyle(context: Context, styleId: String) {
+    runCatching {
+        val pm = context.packageManager
+        val pkg = context.packageName
+        val mainComp = android.content.ComponentName(pkg, "com.example.MainActivity")
+        val blueComp = android.content.ComponentName(pkg, "com.example.IconAliasBlue")
+        val inkComp = android.content.ComponentName(pkg, "com.example.IconAliasInk")
+
+        val stateOn = android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        val stateOff = android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+        val flags = android.content.pm.PackageManager.DONT_KILL_APP
+
+        pm.setComponentEnabledSetting(mainComp, if (styleId == "jade") stateOn else stateOff, flags)
+        pm.setComponentEnabledSetting(blueComp, if (styleId == "blue") stateOn else stateOff, flags)
+        pm.setComponentEnabledSetting(inkComp, if (styleId == "ink") stateOn else stateOff, flags)
     }
 }

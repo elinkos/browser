@@ -450,7 +450,8 @@ fun BrowserAddressBar(
                             onInputChange(next.text)
                         }
                     },
-                    singleLine = true,
+                    singleLine = !isEditing,
+                    maxLines = if (isEditing) 4 else 1,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                         fontFamily = if (isEditing || input.startsWith("http")) MonoFontFamily else MaterialTheme.typography.bodyMedium.fontFamily
