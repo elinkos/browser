@@ -772,6 +772,50 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pageSourceModalText = null) }
     }
 
+    fun openPageDiagnostics() {
+        val tab = _uiState.value.activeTab ?: return
+        val wv = runtime.webRegistry.getExisting(tab.id)
+        val wvPkg = runCatching {
+            androidx.webkit.WebViewCompat.getCurrentWebViewPackage(getApplication())
+        }.getOrNull()
+        val logs = runtime.webRegistry.getConsoleLogs(tab.id)
+        val header = buildString {
+            appendLine("=== 思页浏览器页面诊断 ===")
+            appendLine("URL: ${tab.url}")
+            appendLine("Space: ${tab.spaceId}")
+            appendLine("WebView: ${wvPkg?.packageName ?: "unknown"} ${wvPkg?.versionName ?: "unknown"}")
+            appendLine("Android: SDK ${Build.VERSION.SDK_INT} (${Build.MODEL})")
+            appendLine("Tab desktopMode: ${tab.desktopMode}")
+            appendLine("Global UA mode: ${settings.value.globalUserAgentMode}")
+            appendLine("AdBlock enabled: ${adBlockSettings.value.masterEnabled}")
+            appendLine("JS enabled: ${wv?.settings?.javaScriptEnabled}")
+            appendLine("UA: ${wv?.settings?.userAgentString}")
+            appendLine("MixedContent: ${wv?.settings?.mixedContentMode}")
+            appendLine("--- Console / HTTP Errors (${logs.size}) ---")
+            if (logs.isEmpty()) appendLine("(none)") else logs.forEach { appendLine(it) }
+        }
+        if (wv != null) {
+            wv.evaluateJavascript(
+                """
+                (function(){
+                  try {
+                    var rs = document.readyState;
+                    var w = window.innerWidth, sw = document.documentElement.scrollWidth;
+                    var skel = document.querySelectorAll('[data-component="SkeletonText"], include-fragment').length;
+                    var headings = Array.prototype.slice.call(document.querySelectorAll('h2')).map(function(h){ return (h.innerText||'').trim(); }).filter(Boolean).slice(0,12).join(', ');
+                    return 'readyState=' + rs + ' | innerW=' + w + ' scrollW=' + sw + ' | skeletons=' + skel + ' | h2=[' + headings + ']';
+                  } catch (e) { return 'domErr=' + e.message; }
+                })();
+                """.trimIndent()
+            ) { raw ->
+                val dom = AiSelectionWebView.decodeJsString(raw)
+                _uiState.update { it.copy(pageSourceModalText = "$header--- DOM ---\n$dom") }
+            }
+        } else {
+            _uiState.update { it.copy(pageSourceModalText = header) }
+        }
+    }
+
     fun translateActivePage(
         mode: TranslationMode = _uiState.value.translationState.mode,
         overrideProviderId: String? = null,

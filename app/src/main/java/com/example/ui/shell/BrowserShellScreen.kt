@@ -701,12 +701,17 @@ fun BrowserShellScreen(
             siteSettings = currentSite,
             globalBlock3p = settings.blockThirdPartyCookies,
             onUpdate = { transform ->
+                val updated = transform(currentSite)
+                if (updated.desktopMode != currentSite.desktopMode) {
+                    viewModel.setDesktopModeForActiveTab(updated.desktopMode)
+                }
                 scope.launch { viewModel.runtime.siteConfigRepo.updateSiteSettings(host, transform) }
             },
             onReset = {
                 scope.launch { viewModel.runtime.siteConfigRepo.resetSiteSettings(host) }
             },
             onOpenFullSettings = { showSiteSettingsSheet = true },
+            onOpenDiagnostics = viewModel::openPageDiagnostics,
             onDismiss = { showSiteSecuritySheet = false }
         )
     }
@@ -729,6 +734,7 @@ fun BrowserShellScreen(
             onReset = {
                 scope.launch { viewModel.runtime.siteConfigRepo.resetSiteSettings(host) }
             },
+            onOpenDiagnostics = viewModel::openPageDiagnostics,
             onDismiss = { showSiteSettingsSheet = false }
         )
     }

@@ -831,6 +831,7 @@ fun SiteSettingsSheet(
     globalAutoplay: Boolean,
     onUpdate: ((SiteSettings) -> SiteSettings) -> Unit,
     onReset: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -850,6 +851,12 @@ fun SiteSettingsSheet(
                 checked = siteSettings.javascriptEnabled,
                 onCheckedChange = { checked -> onUpdate { it.copy(javascriptEnabled = checked) } }
             )
+            TextButton(
+                onClick = { onDismiss(); onOpenDiagnostics() },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Text("页面诊断 / 查看控制台报错")
+            }
             SettingsSwitchItem(
                 title = "加载图片",
                 checked = siteSettings.loadsImages,
@@ -913,6 +920,7 @@ fun SiteSecuritySheet(
     onUpdate: ((SiteSettings) -> SiteSettings) -> Unit,
     onReset: () -> Unit,
     onOpenFullSettings: () -> Unit,
+    onOpenDiagnostics: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val isHttps = url.startsWith("https://", ignoreCase = true)
@@ -989,6 +997,12 @@ fun SiteSecuritySheet(
                 checked = siteSettings.javascriptEnabled,
                 onCheckedChange = { checked -> onUpdate { it.copy(javascriptEnabled = checked) } }
             )
+            TextButton(
+                onClick = { onDismiss(); onOpenDiagnostics() },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Text("页面诊断 / 查看控制台报错")
+            }
             SettingsSwitchItem(
                 title = "加载网页图片",
                 checked = siteSettings.loadsImages,

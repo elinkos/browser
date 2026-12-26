@@ -58,6 +58,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
@@ -130,6 +132,16 @@ fun SettingsScreen(
     var showVaultDialog by remember { mutableStateOf(false) }
     var showIconStyleDialog by remember { mutableStateOf(false) }
     val savedCredentials by viewModel.savedCredentials.collectAsStateWithLifecycle()
+    val settingsUi by viewModel.uiState.collectAsStateWithLifecycle()
+    val settingsSnackbar = remember { SnackbarHostState() }
+
+    androidx.compose.runtime.LaunchedEffect(settingsUi.statusBannerMessage) {
+        val msg = settingsUi.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            settingsSnackbar.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
 
     val versionName = remember {
         runCatching {
@@ -145,6 +157,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(settingsSnackbar) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_title)) },
