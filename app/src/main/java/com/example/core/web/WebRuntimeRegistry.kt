@@ -443,8 +443,13 @@ class WebRuntimeRegistry(
 
         applyRuntimeSettings(webView, space, isIncognito, desktopMode, settings, siteSettings)
 
-        // Inject pre-execution space fingerprint & document-start userscripts
+        // Inject ES2024/ES2025 polyfills BEFORE any page JS runs (fixes GitHub React 18/19 on older WebViews like Huawei 114!)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                WebCompatPolyfills.DOCUMENT_START_POLYFILL_JS,
+                setOf("*")
+            )
             if (space != null && space.id != SpaceData.DEFAULT_SPACE_ID && space.seedHex.isNotBlank()) {
                 WebViewCompat.addDocumentStartJavaScript(
                     webView,
@@ -612,6 +617,11 @@ class WebRuntimeRegistry(
                 val title = view.title.orEmpty().ifBlank { url }
                 listener.onPageFinished(tabId, url, title)
                 listener.onNavigationStateChanged(tabId, view.canGoBack(), view.canGoForward(), url)
+
+                // Fallback polyfill injection on WebViews without DOCUMENT_START_SCRIPT
+                if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    view.evaluateJavascript(WebCompatPolyfills.DOCUMENT_START_POLYFILL_JS, null)
+                }
 
                 // Inject cosmetic AdBlock rules using live state (NOT stale closure!)
                 if (currentAdBlockEnabled) {
@@ -863,7 +873,7 @@ class WebRuntimeRegistry(
         settings: BrowserSettings,
         siteSettings: SiteSettings?
     ) {
-        val effectiveDesktop = siteSettings?.desktopMode ?: desktopMode ||
+        val effectiveDesktop = (siteSettings?.desktopMode == true) || desktopMode ||
             (settings.globalUserAgentMode == GlobalUserAgentMode.DESKTOP)
         val effectiveJs = siteSettings?.javascriptEnabled ?: true
         val effectiveImages = if (settings.lowMemoryMode) {
