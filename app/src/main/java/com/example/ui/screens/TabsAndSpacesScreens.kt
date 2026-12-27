@@ -396,7 +396,9 @@ fun SpacesScreen(
 ) {
     val spacesState by viewModel.spacesState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     val multiProfileOk = viewModel.runtime.webRegistry.isMultiProfileSupported
 
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -404,7 +406,16 @@ fun SpacesScreen(
     var configTarget by remember { mutableStateOf<SpaceData?>(null) }
     var unlockTarget by remember { mutableStateOf<SpaceData?>(null) }
 
+    LaunchedEffect(ui.statusBannerMessage) {
+        val msg = ui.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.spaces_title)) },

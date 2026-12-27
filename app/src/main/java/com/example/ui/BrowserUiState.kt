@@ -108,7 +108,9 @@ data class PendingSavePasswordPrompt(
 data class VaultAutofillOffer(
     val host: String,
     val username: String,
-    val credentialId: String
+    val credentialId: String,
+    val matchCount: Int = 1,
+    val matchIds: List<String> = listOf(credentialId)
 )
 
 data class AiSheetState(
@@ -157,6 +159,7 @@ data class BrowserUiState(
     val tabs: List<BrowserTab> = emptyList(),
     val activeTabId: String = "",
     val addressInput: String = "",
+    val addressFillSeq: Int = 0,
     val isAddressEditing: Boolean = false,
     val suggestions: List<AddressSuggestion> = emptyList(),
     val clipboardUrlPrompt: String? = null,
@@ -175,6 +178,7 @@ data class BrowserUiState(
     val pendingPermission: PendingWebPermission? = null,
     val pendingFileChooser: PendingFileChooser? = null,
     val pendingDownload: PendingDownloadRequest? = null,
+    val pendingWifiDownloadConfirm: Pair<PendingDownloadRequest, String>? = null,
     val pendingExternalApp: PendingExternalAppRequest? = null,
     val pendingSavePassword: PendingSavePasswordPrompt? = null,
     val vaultAutofillOffer: VaultAutofillOffer? = null,

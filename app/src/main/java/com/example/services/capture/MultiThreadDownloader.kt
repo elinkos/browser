@@ -68,7 +68,7 @@ data class MultiThreadDownloadTask(
 class MultiThreadDownloader(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val jobs = HashMap<String, Job>()
+    private val jobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -307,11 +307,16 @@ class MultiThreadDownloader(private val context: Context) {
             }
             val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                 ?: error("无法创建下载文件")
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                parts.forEach { p ->
-                    if (p.exists()) p.inputStream().use { inp -> inp.copyTo(out) }
-                }
-            } ?: error("无法写入下载文件")
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    parts.forEach { p ->
+                        if (p.exists()) p.inputStream().use { inp -> inp.copyTo(out) }
+                    }
+                } ?: error("无法写入下载文件")
+            } catch (ex: Exception) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw ex
+            }
             "Downloads/CSCI/$fileName" to uri.toString()
         } else {
             val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CSCI").apply { mkdirs() }

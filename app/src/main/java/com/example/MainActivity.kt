@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        viewModel.runtime.webRegistry.attachActivity(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             window.decorView.importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_YES
         }
@@ -206,10 +207,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         if (isFinishing && viewModel.settings.value.clearCacheOnExit) {
             viewModel.runtime.webRegistry.clearBrowsingData(clearCache = true, clearCookies = false)
         }
+        viewModel.runtime.webRegistry.detachActivity(this, isFinishing)
+        super.onDestroy()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {

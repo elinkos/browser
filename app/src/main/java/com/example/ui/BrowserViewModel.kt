@@ -185,17 +185,27 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private fun publishSpaceTabs(spaceId: String) {
         val list = allSpaceTabs[spaceId].orEmpty().toList()
+        val prevActiveId = _uiState.value.activeTabId
         val activeId = activeTabPerSpace[spaceId]?.takeIf { id -> list.any { it.id == id } }
             ?: list.firstOrNull()?.id.orEmpty()
         activeTabPerSpace[spaceId] = activeId
         runtime.currentActiveTabId = activeId
         val activeTab = list.find { it.id == activeId }
+        val switchedTab = prevActiveId != activeId
+        if (switchedTab) {
+            translationJob?.cancel()
+        }
         _uiState.update {
             it.copy(
                 tabs = list,
                 activeTabId = activeId,
-                addressInput = if (activeTab == null || activeTab.isHome) "" else activeTab.url,
-                blockedOnPageCount = 0
+                addressInput = if (it.isAddressEditing && !switchedTab) it.addressInput else (if (activeTab == null || activeTab.isHome) "" else activeTab.url),
+                blockedOnPageCount = if (switchedTab) 0 else it.blockedOnPageCount,
+                sniffedMedia = if (switchedTab) emptyList() else it.sniffedMedia,
+                vaultAutofillOffer = if (switchedTab) null else it.vaultAutofillOffer,
+                translationState = if (switchedTab) TranslationUiState() else it.translationState,
+                findInPageVisible = if (switchedTab) false else it.findInPageVisible,
+                findQuery = if (switchedTab) "" else it.findQuery
             )
         }
         refreshBookmarkFlag(activeTab?.url.orEmpty())
@@ -233,6 +243,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (space.id == SpaceData.DEFAULT_SPACE_ID) return
         viewModelScope.launch {
             val wasActive = spacesState.value.activeSpaceId == space.id
+            allSpaceTabs[space.id].orEmpty().forEach { tab ->
+                pendingSslHandlers.remove(tab.id)?.cancel()
+                translationCache.remove(tab.id)
+            }
             runtime.webRegistry.deleteSpaceData(space.id, space.profileName)
             allSpaceTabs.remove(space.id)
             activeTabPerSpace.remove(space.id)
@@ -303,6 +317,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val idx = list.indexOfFirst { it.id == tabId }
         if (idx < 0) return
         val victim = list.removeAt(idx)
+        pendingSslHandlers.remove(tabId)?.cancel()
+        translationCache.remove(tabId)
         runtime.webRegistry.destroyTab(tabId, victim.isIncognito, settings.value.clearCookiesOnIncognitoExit)
         if (!victim.isIncognito && !victim.isHome && victim.url.isNotBlank()) {
             viewModelScope.launch {
@@ -354,6 +370,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val spaceId = spacesState.value.activeSpaceId
         val list = allSpaceTabs[spaceId].orEmpty().toList()
         list.forEach { tab ->
+            pendingSslHandlers.remove(tab.id)?.cancel()
+            translationCache.remove(tab.id)
             runtime.webRegistry.destroyTab(tab.id, tab.isIncognito, settings.value.clearCookiesOnIncognitoExit)
         }
         allSpaceTabs[spaceId] = mutableListOf(
@@ -507,16 +525,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAddressTextChanged(text: String) {
         _uiState.update { it.copy(addressInput = text, isAddressEditing = true) }
+        scheduleAddressSuggestions(text)
+    }
+
+    fun fillAddressSuggestion(text: String) {
+        _uiState.update { it.copy(addressInput = text, addressFillSeq = it.addressFillSeq + 1, isAddressEditing = true) }
+        scheduleAddressSuggestions(text)
+    }
+
+    private fun scheduleAddressSuggestions(text: String) {
         suggestionJob?.cancel()
         suggestionJob = viewModelScope.launch {
-            delay(120)
+            delay(80)
             val q = text.trim()
-            if (q.isEmpty()) {
-                _uiState.update { it.copy(suggestions = emptyList()) }
+            val spaceId = spacesState.value.activeSpaceId
+            val activeUrl = _uiState.value.activeTab?.url.orEmpty().trim()
+            val list = mutableListOf<AddressSuggestion>()
+
+            // When empty or freshly focused on the current page URL, surface recent unique history + bookmarks directly!
+            if (q.isEmpty() || q.equals(activeUrl, ignoreCase = true)) {
+                runtime.historyRepo.getRecentUniqueVisits(spaceId, limit = 10).forEach { hist ->
+                    if (list.none { it.target.equals(hist.url, ignoreCase = true) }) {
+                        list.add(AddressSuggestion(hist.title.ifBlank { hist.url }, hist.url, hist.url, SuggestionKind.HISTORY))
+                    }
+                }
+                runtime.historyRepo.suggestSearchQueries(spaceId, "").forEach { sh ->
+                    if (list.none { it.kind == SuggestionKind.SEARCH_HISTORY && it.target == sh.query }) {
+                        list.add(AddressSuggestion(sh.query, "最近搜索", sh.query, SuggestionKind.SEARCH_HISTORY))
+                    }
+                }
+                runtime.bookmarkRepo.searchBookmarks("").take(6).forEach { bm ->
+                    if (list.none { it.target.equals(bm.url, ignoreCase = true) }) {
+                        list.add(AddressSuggestion(bm.title.ifBlank { bm.url }, "书签 · ${bm.url}", bm.url, SuggestionKind.BOOKMARK))
+                    }
+                }
+                _uiState.update { it.copy(suggestions = list.take(14)) }
                 return@launch
             }
-            val spaceId = spacesState.value.activeSpaceId
-            val list = mutableListOf<AddressSuggestion>()
+
             val isUrlLike = UrlUtils.looksLikeUrl(q)
             val explicitUrl = UrlUtils.normalizeExplicitUrl(q)
             val openUrlSuggestion = AddressSuggestion(
@@ -543,34 +589,44 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (aiSettings.value.isConfigured) {
                 list.add(AddressSuggestion("问 AI：$q", "在内置 AI 助手中对话", q, SuggestionKind.ASK_AI))
             }
-            runtime.historyRepo.suggestSearchQueries(spaceId, q).forEach {
-                list.add(AddressSuggestion(it.query, "搜索历史", it.query, SuggestionKind.SEARCH_HISTORY))
+            runtime.historyRepo.searchHistory(spaceId, q).forEach { hist ->
+                if (list.none { it.target.equals(hist.url, ignoreCase = true) }) {
+                    list.add(AddressSuggestion(hist.title.ifBlank { hist.url }, hist.url, hist.url, SuggestionKind.HISTORY))
+                }
             }
-            runtime.bookmarkRepo.searchBookmarks(q).forEach {
-                list.add(AddressSuggestion(it.title, it.url, it.url, SuggestionKind.BOOKMARK))
+            runtime.bookmarkRepo.searchBookmarks(q).forEach { bm ->
+                if (list.none { it.target.equals(bm.url, ignoreCase = true) }) {
+                    list.add(AddressSuggestion(bm.title.ifBlank { bm.url }, "书签 · ${bm.url}", bm.url, SuggestionKind.BOOKMARK))
+                }
+            }
+            runtime.historyRepo.suggestSearchQueries(spaceId, q).forEach { sh ->
+                if (list.none { it.kind == SuggestionKind.SEARCH_HISTORY && it.target == sh.query }) {
+                    list.add(AddressSuggestion(sh.query, "搜索历史", sh.query, SuggestionKind.SEARCH_HISTORY))
+                }
             }
             runtime.bookmarkRepo.searchArchiveFts(q).forEach { arch ->
-                if (list.none { it.target == arch.url }) {
+                if (list.none { it.target.equals(arch.url, ignoreCase = true) }) {
                     list.add(AddressSuggestion(arch.title, "书签全文匹配 · ${arch.url}", arch.url, SuggestionKind.ARCHIVE_FTS))
                 }
             }
-            runtime.historyRepo.searchHistory(spaceId, q).forEach { hist ->
-                if (list.none { it.target == hist.url }) {
-                    list.add(AddressSuggestion(hist.title, hist.url, hist.url, SuggestionKind.HISTORY))
-                }
-            }
-            _uiState.update { it.copy(suggestions = list.take(10)) }
+            _uiState.update { it.copy(suggestions = list.take(14)) }
         }
     }
 
     fun setAddressEditing(editing: Boolean) {
         val active = _uiState.value.activeTab
+        val nextInput = if (editing) (active?.url.orEmpty()) else (if (active?.isHome == true) "" else active?.url.orEmpty())
         _uiState.update {
             it.copy(
                 isAddressEditing = editing,
-                addressInput = if (editing) (active?.url.orEmpty()) else (if (active?.isHome == true) "" else active?.url.orEmpty()),
+                addressInput = nextInput,
                 suggestions = if (!editing) emptyList() else it.suggestions
             )
+        }
+        if (editing) {
+            scheduleAddressSuggestions(nextInput)
+        } else {
+            suggestionJob?.cancel()
         }
     }
 
@@ -652,6 +708,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
         val space = spacesState.value.spaces.find { it.id == tab.spaceId }
         runtime.webRegistry.applyRuntimeSettings(wv, space, tab.isIncognito, enabled, settings.value, updatedSite)
+        wv.reload()
+    }
+
+    fun resetSiteSettingsForActiveTab() {
+        val tab = _uiState.value.activeTab ?: return
+        val host = UrlUtils.extractHost(tab.url)
+        if (host.isBlank()) return
+        updateTab(tab.id) { it.copy(desktopMode = false) }
+        viewModelScope.launch {
+            runtime.siteConfigRepo.resetSiteSettings(host)
+        }
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        val space = spacesState.value.spaces.find { it.id == tab.spaceId }
+        runtime.webRegistry.applyRuntimeSettings(wv, space, tab.isIncognito, false, settings.value, null)
         wv.reload()
     }
 
@@ -1061,10 +1131,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun shareUrl(context: Context, rawUrl: String, title: String = "") {
-        val finalUrl = if (settings.value.stripTrackingParamsOnShare) {
-            UrlUtils.stripTrackingParameters(rawUrl)
+        val safeRaw = rawUrl.take(40_000)
+        val finalUrl = if (settings.value.stripTrackingParamsOnShare && (safeRaw.startsWith("http://", true) || safeRaw.startsWith("https://", true))) {
+            UrlUtils.stripTrackingParameters(safeRaw)
         } else {
-            rawUrl
+            safeRaw
         }
         val text = if (title.isNotBlank()) "$title\n$finalUrl" else finalUrl
         runCatching {
@@ -1348,12 +1419,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     override fun onPageStarted(tabId: String, url: String) {
         pendingSslHandlers.remove(tabId)?.cancel()
         updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10, error = null) }
-        if (tabId == _uiState.value.activeTabId && !_uiState.value.isAddressEditing) {
+        if (tabId == _uiState.value.activeTabId) {
             translationJob?.cancel()
             translationCache.remove(tabId)
             _uiState.update {
                 it.copy(
-                    addressInput = url,
+                    addressInput = if (it.isAddressEditing) it.addressInput else url,
                     blockedOnPageCount = 0,
                     sniffedMedia = emptyList(),
                     vaultAutofillOffer = null,
@@ -1413,14 +1484,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val handler = pendingSslHandlers.remove(tabId)
         updateTab(tabId) { it.copy(error = null, isLoading = true) }
         if (handler != null) {
-            handler.proceed()
+            runCatching { handler.proceed() }.onFailure { runtime.webRegistry.getExisting(tabId)?.reload() }
         } else {
             runtime.webRegistry.getExisting(tabId)?.reload()
         }
     }
 
     fun cancelSslError(tabId: String) {
-        pendingSslHandlers.remove(tabId)?.cancel()
+        runCatching { pendingSslHandlers.remove(tabId)?.cancel() }
         updateTab(tabId) { it.copy(error = null) }
         goBack()
     }
@@ -1610,9 +1681,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(pendingDownload = null) }
     }
 
-    fun confirmPendingDownload(customFileName: String) {
+    fun confirmPendingDownload(customFileName: String, bypassWifiCheck: Boolean = false) {
         val pending = _uiState.value.pendingDownload ?: return
-        _uiState.update { it.copy(pendingDownload = null) }
+        if (!bypassWifiCheck && settings.value.downloadWifiOnly && isOnMeteredNetwork()) {
+            _uiState.update {
+                it.copy(
+                    pendingDownload = null,
+                    pendingWifiDownloadConfirm = pending to customFileName
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(pendingDownload = null, pendingWifiDownloadConfirm = null) }
+        executeDownload(pending, customFileName)
+    }
+
+    fun confirmWifiDownloadBypass() {
+        val pair = _uiState.value.pendingWifiDownloadConfirm ?: return
+        _uiState.update { it.copy(pendingWifiDownloadConfirm = null) }
+        executeDownload(pair.first, pair.second)
+    }
+
+    fun dismissWifiDownloadConfirm() {
+        _uiState.update { it.copy(pendingWifiDownloadConfirm = null) }
+    }
+
+    private fun isOnMeteredNetwork(): Boolean {
+        return runCatching {
+            val cm = getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+                ?: return false
+            val net = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(net) ?: return false
+            !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+        }.getOrDefault(false)
+    }
+
+    private fun executeDownload(pending: PendingDownloadRequest, customFileName: String) {
         val resolvedUrl = runtime.multiThreadDownloader.parseDownloadUrl(pending.url)
         if (resolvedUrl.startsWith("http://", true) || resolvedUrl.startsWith("https://", true)) {
             val task = runtime.multiThreadDownloader.enqueue(
@@ -1752,11 +1857,49 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(sniffedMedia = emptyList()) }
     }
 
+    fun setPasswordVaultEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            runtime.settingsRepo.update { it.copy(passwordVaultEnabled = enabled) }
+        }
+        if (enabled) {
+            _uiState.value.activeTab?.let { tab ->
+                if (!tab.isIncognito && !tab.isHome) {
+                    runtime.webRegistry.injectPasswordVaultHook(tab.id)
+                }
+            }
+        } else {
+            _uiState.update { it.copy(vaultAutofillOffer = null, pendingSavePassword = null) }
+        }
+    }
+
+    private fun registrableSuffix(host: String): String {
+        val clean = host.trim().lowercase().removePrefix("www.")
+        val parts = clean.split(".").filter { it.isNotBlank() }
+        if (parts.size <= 2) return clean
+        val secondLevel = setOf("co", "com", "net", "org", "gov", "edu", "ac")
+        return if (parts.last().length == 2 && parts[parts.size - 2] in secondLevel && parts.size >= 3) {
+            parts.takeLast(3).joinToString(".")
+        } else {
+            parts.takeLast(2).joinToString(".")
+        }
+    }
+
+    private fun vaultHostsMatch(savedHost: String, currentHost: String): Boolean {
+        val s = savedHost.trim().lowercase().removePrefix("www.")
+        val c = currentHost.trim().lowercase().removePrefix("www.")
+        if (s.isEmpty() || c.isEmpty()) return false
+        if (s == c) return true
+        return registrableSuffix(s) == registrableSuffix(c)
+    }
+
     override fun onPasswordSubmitted(tabId: String, host: String, username: String, password: String) {
         if (!settings.value.passwordVaultEnabled) return
-        val cleanHost = host.lowercase()
+        val tab = findTab(tabId)
+        if (tab?.isIncognito == true) return
+        val cleanHost = host.trim().lowercase()
+        if (cleanHost.isBlank() || password.isEmpty()) return
         val existing = savedCredentials.value.find {
-            it.host == cleanHost && it.username == username && it.decryptedPassword() == password
+            it.host.equals(cleanHost, true) && it.username == username && it.decryptedPassword() == password
         }
         if (existing != null) return
         _uiState.update {
@@ -1780,9 +1923,38 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     override fun onPasswordFieldDetected(tabId: String, host: String) {
         if (!settings.value.passwordVaultEnabled) return
         if (tabId != _uiState.value.activeTabId) return
-        val match = savedCredentials.value.firstOrNull { it.host.equals(host, true) } ?: return
+        val tab = findTab(tabId)
+        if (tab?.isIncognito == true) return
+        val matches = savedCredentials.value.filter { vaultHostsMatch(it.host, host) }
+        if (matches.isEmpty()) return
+        val first = matches.first()
         _uiState.update {
-            it.copy(vaultAutofillOffer = VaultAutofillOffer(match.host, match.username, match.id))
+            it.copy(
+                vaultAutofillOffer = VaultAutofillOffer(
+                    host = first.host,
+                    username = first.username,
+                    credentialId = first.id,
+                    matchCount = matches.size,
+                    matchIds = matches.map { m -> m.id }
+                )
+            )
+        }
+    }
+
+    fun cycleVaultAutofillOffer() {
+        val offer = _uiState.value.vaultAutofillOffer ?: return
+        if (offer.matchIds.size <= 1) return
+        val idx = offer.matchIds.indexOf(offer.credentialId)
+        val nextId = offer.matchIds[(idx + 1) % offer.matchIds.size]
+        val nextCred = savedCredentials.value.find { it.id == nextId } ?: return
+        _uiState.update {
+            it.copy(
+                vaultAutofillOffer = offer.copy(
+                    host = nextCred.host,
+                    username = nextCred.username,
+                    credentialId = nextCred.id
+                )
+            )
         }
     }
 
@@ -1790,25 +1962,62 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val offer = _uiState.value.vaultAutofillOffer ?: return
         _uiState.update { it.copy(vaultAutofillOffer = null) }
         val cred = savedCredentials.value.find { it.id == offer.credentialId } ?: return
+        val plainPass = cred.decryptedPassword()
+        if (plainPass.isEmpty()) {
+            showBanner("无法解密该条密码（密钥可能已变更），请删除后重新保存")
+            return
+        }
         val tab = _uiState.value.activeTab ?: return
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
-        val u = cred.username.replace("\\", "\\\\").replace("'", "\\'")
-        val p = cred.decryptedPassword().replace("\\", "\\\\").replace("'", "\\'")
+        val uJson = org.json.JSONObject.quote(cred.username)
+        val pJson = org.json.JSONObject.quote(plainPass)
         wv.evaluateJavascript(
             """
             (function(){
-              var pw = document.querySelector('input[type="password"]');
-              if (pw) {
-                pw.value = '$p';
-                pw.dispatchEvent(new Event('input', {bubbles:true}));
-                pw.dispatchEvent(new Event('change', {bubbles:true}));
+              var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+              function setNativeValue(el, val) {
+                if (!el) return;
+                el.focus();
+                if (nativeSetter && nativeSetter.set) {
+                  nativeSetter.set.call(el, val);
+                } else {
+                  el.value = val;
+                }
+                el.dispatchEvent(new Event('input', {bubbles:true}));
+                el.dispatchEvent(new Event('change', {bubbles:true}));
               }
-              var u = document.querySelector('input[type="email"],input[name*="user" i],input[name*="mail" i],input[name*="phone" i],input[type="text"]');
-              if (u && '$u') {
-                u.value = '$u';
-                u.dispatchEvent(new Event('input', {bubbles:true}));
-                u.dispatchEvent(new Event('change', {bubbles:true}));
+              function isVisible(el){
+                if (!el) return false;
+                var r = el.getBoundingClientRect();
+                return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
               }
+              var pws = document.querySelectorAll('input[type="password"]');
+              var pw = null;
+              for (var i = 0; i < pws.length; i++){ if (isVisible(pws[i])) { pw = pws[i]; break; } }
+              if (!pw && pws.length) pw = pws[0];
+              var uVal = $uJson;
+              var pVal = $pJson;
+              var root = (pw && pw.form) ? pw.form : document;
+              var userSelectors = [
+                'input[autocomplete*="username" i]',
+                'input[type="email"]',
+                'input[name*="user" i]',
+                'input[name*="login" i]',
+                'input[name*="mail" i]',
+                'input[name*="phone" i]',
+                'input[name*="account" i]',
+                'input[type="tel"]',
+                'input[type="text"]'
+              ];
+              var uEl = null;
+              for (var s = 0; s < userSelectors.length && !uEl; s++){
+                var list = root.querySelectorAll(userSelectors[s]);
+                for (var j = 0; j < list.length; j++){
+                  if (isVisible(list[j]) && !list[j].disabled && !list[j].readOnly) { uEl = list[j]; break; }
+                }
+              }
+              if (uEl && uVal) setNativeValue(uEl, uVal);
+              if (pw) setNativeValue(pw, pVal);
             })();
             """.trimIndent(),
             null

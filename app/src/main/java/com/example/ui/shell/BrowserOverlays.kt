@@ -468,7 +468,10 @@ fun ReaderModeOverlay(
                                 .fillMaxWidth()
                                 .clickable {
                                     showTocSheet = false
-                                    scope.launch { listState.animateScrollToItem(paraIndex + 1) }
+                                    scope.launch {
+                                        val maxIdx = state.article?.paragraphs?.size ?: 0
+                                        listState.animateScrollToItem((paraIndex + 1).coerceIn(0, maxIdx))
+                                    }
                                 }
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1155,7 +1158,8 @@ fun MediaSnifferSheet(
                         .fillMaxWidth()
                         .height(300.dp)
                 ) {
-                    items(items, key = { it.url }) { media ->
+                    val uniqueItems = items.distinctBy { it.url }
+                    items(uniqueItems, key = { it.url }) { media ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

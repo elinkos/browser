@@ -175,10 +175,14 @@ class HistoryRepository(
     }
 
     suspend fun searchHistory(spaceId: String, query: String): List<HistoryVisitEntity> =
-        historyDao.searchHistory(spaceId, query)
+        historyDao.searchUniqueHistory(spaceId, query, limit = 10)
+
+    suspend fun getRecentUniqueVisits(spaceId: String, limit: Int = 10): List<HistoryVisitEntity> =
+        historyDao.getRecentUniqueVisits(spaceId, limit)
 
     suspend fun suggestSearchQueries(spaceId: String, prefix: String): List<SearchQueryHistoryEntity> =
-        searchHistoryDao.suggestQueries(spaceId, prefix)
+        if (prefix.isBlank()) searchHistoryDao.getRecentQueries(spaceId, limit = 6)
+        else searchHistoryDao.suggestQueries(spaceId, prefix)
 
     suspend fun getUnsyncedVisits(limit: Int = 200): List<HistoryVisitEntity> =
         historyDao.getUnsyncedVisits(limit)

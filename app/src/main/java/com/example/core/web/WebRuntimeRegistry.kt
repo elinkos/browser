@@ -100,8 +100,37 @@ class WebRuntimeRegistry(
     private val lock = Any()
     private val liveViews = LinkedHashMap<String, AiSelectionWebView>(8, 0.75f, true)
     private val tabMeta = HashMap<String, TabRuntimeMeta>()
-    private val appliedSettingsSignature = HashMap<WebView, String>()
+    private val appliedSettingsSignature = java.util.concurrent.ConcurrentHashMap<WebView, String>()
     private val consoleLogs = HashMap<String, ArrayDeque<String>>()
+    @Volatile private var activityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    fun attachActivity(activity: android.app.Activity) {
+        activityRef = java.lang.ref.WeakReference(activity)
+    }
+
+    fun detachActivity(activity: android.app.Activity, isFinishing: Boolean) {
+        if (activityRef?.get() === activity) {
+            activityRef = null
+        }
+        if (isFinishing) {
+            // Destroy live WebViews bound to the finishing Activity so reopening the app never hits BadTokenException!
+            val toDestroy = synchronized(lock) {
+                val entries = liveViews.entries.map { it.key to it.value }
+                liveViews.clear()
+                tabMeta.clear()
+                consoleLogs.clear()
+                entries
+            }
+            toDestroy.forEach { (_, wv) ->
+                appliedSettingsSignature.remove(wv)
+                runCatching {
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.stopLoading()
+                    wv.destroy()
+                }
+            }
+        }
+    }
     private val allowedSslHosts = HashSet<String>()
     private val allowedExternalSchemes = HashSet<String>()
     private val blockedExternalSchemes = HashSet<String>()
@@ -228,7 +257,9 @@ class WebRuntimeRegistry(
             }
         }
         victims.forEach { (id, wv) ->
+            synchronized(lock) { consoleLogs.remove(id) }
             wv?.let {
+                appliedSettingsSignature.remove(it)
                 (it.parent as? ViewGroup)?.removeView(it)
                 it.stopLoading()
                 it.destroy()
@@ -289,6 +320,15 @@ class WebRuntimeRegistry(
 
     fun getExisting(tabId: String): AiSelectionWebView? = synchronized(lock) { liveViews[tabId] }
 
+    fun injectPasswordVaultHook(tabId: String) {
+        val (wv, incog) = synchronized(lock) { liveViews[tabId] to (tabMeta[tabId]?.isIncognito ?: true) }
+        if (wv != null && !incog && currentPasswordVaultEnabled) {
+            android.os.Handler(Looper.getMainLooper()).post {
+                wv.evaluateJavascript(PASSWORD_VAULT_HOOK_JS, null)
+            }
+        }
+    }
+
     fun trimToCapacity(capacity: Int, activeTabId: String?) {
         synchronized(lock) {
             evictIfNeededLocked(capacity, exceptTabId = activeTabId)
@@ -298,6 +338,7 @@ class WebRuntimeRegistry(
     fun destroyTab(tabId: String, isIncognito: Boolean, clearCookiesOnIncognitoExit: Boolean) {
         val removed = synchronized(lock) {
             tabMeta.remove(tabId)
+            consoleLogs.remove(tabId)
             liveViews.remove(tabId)
         }
         removed?.let { wv ->
@@ -369,6 +410,8 @@ class WebRuntimeRegistry(
                 stateStore.saveState(victimId, victimView)
             }
             liveViews.remove(victimId)
+            consoleLogs.remove(victimId)
+            appliedSettingsSignature.remove(victimView)
             (victimView.parent as? ViewGroup)?.removeView(victimView)
             victimView.stopLoading()
             victimView.destroy()
@@ -388,8 +431,9 @@ class WebRuntimeRegistry(
         listener: WebEventListener,
         uiContext: Context? = null
     ): AiSelectionWebView {
-        // Use Activity context when available so Android Autofill / system password manager works properly!
-        val webViewContext = uiContext ?: context
+        // Prefer live Activity context so Android Autofill, <select> dropdowns & dialogs never hit BadTokenException!
+        val liveActivity = activityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+        val webViewContext = uiContext ?: liveActivity ?: context
         val webView = AiSelectionWebView(webViewContext) { action, text ->
             listener.onSelectionAction(action, text)
         }
@@ -479,7 +523,7 @@ class WebRuntimeRegistry(
             object {
                 @android.webkit.JavascriptInterface
                 fun saveCred(host: String, user: String, pass: String) {
-                    if (currentPasswordVaultEnabled && pass.isNotBlank()) {
+                    if (currentPasswordVaultEnabled && !isIncognito && pass.isNotBlank()) {
                         android.os.Handler(Looper.getMainLooper()).post {
                             listener.onPasswordSubmitted(tabId, host, user, pass)
                         }
@@ -488,7 +532,7 @@ class WebRuntimeRegistry(
 
                 @android.webkit.JavascriptInterface
                 fun foundPasswordField(host: String) {
-                    if (currentPasswordVaultEnabled) {
+                    if (currentPasswordVaultEnabled && !isIncognito) {
                         android.os.Handler(Looper.getMainLooper()).post {
                             listener.onPasswordFieldDetected(tabId, host)
                         }
@@ -642,8 +686,8 @@ class WebRuntimeRegistry(
                         view.evaluateJavascript(script.code, null)
                     }
 
-                // Optional lightweight local password vault hook
-                if (currentPasswordVaultEnabled) {
+                // Optional lightweight local password vault hook (never in incognito)
+                if (currentPasswordVaultEnabled && !isIncognito) {
                     view.evaluateJavascript(PASSWORD_VAULT_HOOK_JS, null)
                 }
 
@@ -794,7 +838,7 @@ class WebRuntimeRegistry(
                 val href = view.hitTestResult.extra
                 if (!href.isNullOrBlank()) {
                     val pageHost = synchronized(lock) { UrlUtils.extractHost(tabMeta[tabId]?.currentUrl) }
-                    if (adBlockSettings.masterEnabled && adBlockEngine.compiledRules.shouldBlock(href, pageHost, adBlockSettings.exceptionHosts.toSet())) {
+                    if (currentAdBlockEnabled && adBlockEngine.compiledRules.shouldBlock(href, pageHost, currentAdBlockExceptions)) {
                         listener.onPopupBlocked(tabId)
                         return false
                     }
@@ -1029,25 +1073,108 @@ class WebRuntimeRegistry(
 
         private val PASSWORD_VAULT_HOOK_JS = """
             (function(){
-              if (window.__csciVaultHooked) return;
-              window.__csciVaultHooked = true;
               try {
-                var host = location.hostname || '';
-                if (!host || !window.CsciVaultBridge) return;
-                if (document.querySelector('input[type="password"]')) {
-                  window.CsciVaultBridge.foundPasswordField(host);
+                if (!window.CsciVaultBridge) return;
+                function isVisible(el){
+                  if (!el) return false;
+                  var r = el.getBoundingClientRect();
+                  return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
                 }
-                document.addEventListener('submit', function(e){
+                function findUserInput(scope){
+                  var root = scope || document;
+                  var selectors = [
+                    'input[autocomplete*="username" i]',
+                    'input[type="email"]',
+                    'input[name*="user" i]',
+                    'input[name*="login" i]',
+                    'input[name*="mail" i]',
+                    'input[name*="phone" i]',
+                    'input[name*="account" i]',
+                    'input[id*="user" i]',
+                    'input[id*="login" i]',
+                    'input[id*="mail" i]',
+                    'input[type="tel"]',
+                    'input[type="text"]'
+                  ];
+                  for (var i = 0; i < selectors.length; i++){
+                    var els = root.querySelectorAll(selectors[i]);
+                    for (var j = 0; j < els.length; j++){
+                      if (isVisible(els[j]) && !els[j].disabled && !els[j].readOnly) return els[j];
+                    }
+                  }
+                  return null;
+                }
+                function findActivePassword(){
+                  var pws = document.querySelectorAll('input[type="password"]');
+                  for (var i = 0; i < pws.length; i++){
+                    if (isVisible(pws[i]) && !pws[i].disabled && !pws[i].readOnly) return pws[i];
+                  }
+                  return pws.length ? pws[0] : null;
+                }
+                function checkPasswordField(){
+                  var host = location.hostname || '';
+                  if (!host) return;
+                  var pw = findActivePassword();
+                  if (pw && isVisible(pw)) {
+                    var key = host + '|' + location.pathname;
+                    if (window.__csciVaultReportedKey !== key) {
+                      window.__csciVaultReportedKey = key;
+                      window.CsciVaultBridge.foundPasswordField(host);
+                    }
+                  }
+                }
+                function reportCred(scope){
                   try {
-                    var form = e.target;
-                    if (!form) return;
-                    var pw = form.querySelector('input[type="password"]');
-                    if (!pw || !pw.value) return;
-                    var userEl = form.querySelector('input[type="email"],input[name*="user" i],input[name*="mail" i],input[name*="phone" i],input[type="text"]');
-                    var user = userEl ? (userEl.value || '') : '';
+                    var host = location.hostname || '';
+                    if (!host) return;
+                    var pw = (scope && scope.querySelector ? scope.querySelector('input[type="password"]') : null) || findActivePassword();
+                    if (!pw || !pw.value || pw.value.length < 1) return;
+                    var userEl = findUserInput(scope || pw.form || document);
+                    var user = userEl ? (userEl.value || '').trim() : '';
+                    var sig = host + '|' + user + '|' + pw.value;
+                    if (window.__csciLastSavedSig === sig) return;
+                    window.__csciLastSavedSig = sig;
                     window.CsciVaultBridge.saveCred(host, user, pw.value);
                   } catch (_) {}
+                }
+                if (window.__csciVaultHooked) {
+                  checkPasswordField();
+                  return;
+                }
+                window.__csciVaultHooked = true;
+                checkPasswordField();
+                document.addEventListener('submit', function(e){
+                  reportCred(e.target);
                 }, true);
+                document.addEventListener('focusin', function(e){
+                  if (e.target && e.target.type === 'password') {
+                    checkPasswordField();
+                  }
+                }, true);
+                document.addEventListener('keydown', function(e){
+                  if (e.key === 'Enter' && e.target && e.target.type === 'password') {
+                    reportCred(e.target.form || document);
+                  }
+                }, true);
+                document.addEventListener('click', function(e){
+                  var btn = e.target && e.target.closest ? e.target.closest('button,input[type="submit"],[role="button"]') : null;
+                  if (!btn) return;
+                  var t = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '')).toLowerCase();
+                  if (btn.type === 'submit' || /sign\s*in|log\s*in|login|submit|登录|登陆|提交|注册|继续|next/.test(t)) {
+                    reportCred(btn.form || document);
+                  }
+                }, true);
+                var timer = null;
+                var obs = new MutationObserver(function(){
+                  if (timer) return;
+                  timer = setTimeout(function(){
+                    timer = null;
+                    checkPasswordField();
+                  }, 350);
+                });
+                if (document.documentElement) {
+                  obs.observe(document.documentElement, { childList: true, subtree: true });
+                }
               } catch (_) {}
             })();
         """.trimIndent()

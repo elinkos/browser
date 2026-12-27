@@ -517,10 +517,20 @@ fun DownloadsScreen(
 ) {
     val records by viewModel.downloads.collectAsStateWithLifecycle()
     val mtTasks by viewModel.multiThreadDownloads.collectAsStateWithLifecycle()
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var statusMap by remember { mutableStateOf<Map<Long, Pair<String, Int>>>(emptyMap()) }
     var showNewDownloadDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ui.statusBannerMessage) {
+        val msg = ui.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
 
     LaunchedEffect(records) {
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return@LaunchedEffect
@@ -555,6 +565,7 @@ fun DownloadsScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.downloads_title)) },

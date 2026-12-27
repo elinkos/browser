@@ -100,6 +100,28 @@ interface HistoryDao {
     @Query("SELECT * FROM history_visits WHERE spaceId = :spaceId AND (title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%') ORDER BY visitedAt DESC LIMIT 12")
     suspend fun searchHistory(spaceId: String, query: String): List<HistoryVisitEntity>
 
+    @Query(
+        """
+        SELECT * FROM history_visits
+        WHERE spaceId = :spaceId AND (title LIKE '%' || :query || '%' OR url LIKE '%' || :query || '%')
+        GROUP BY url
+        ORDER BY MAX(visitedAt) DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchUniqueHistory(spaceId: String, query: String, limit: Int = 10): List<HistoryVisitEntity>
+
+    @Query(
+        """
+        SELECT * FROM history_visits
+        WHERE spaceId = :spaceId
+        GROUP BY url
+        ORDER BY MAX(visitedAt) DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentUniqueVisits(spaceId: String, limit: Int = 10): List<HistoryVisitEntity>
+
     @Query("SELECT * FROM history_visits WHERE synced = 0 ORDER BY visitedAt ASC LIMIT :limit")
     suspend fun getUnsyncedVisits(limit: Int): List<HistoryVisitEntity>
 
@@ -126,6 +148,9 @@ interface HistoryDao {
 interface SearchHistoryDao {
     @Query("SELECT * FROM search_query_history WHERE spaceId = :spaceId AND `query` LIKE '%' || :prefix || '%' ORDER BY lastUsedAt DESC LIMIT 8")
     suspend fun suggestQueries(spaceId: String, prefix: String): List<SearchQueryHistoryEntity>
+
+    @Query("SELECT * FROM search_query_history WHERE spaceId = :spaceId ORDER BY lastUsedAt DESC LIMIT :limit")
+    suspend fun getRecentQueries(spaceId: String, limit: Int = 6): List<SearchQueryHistoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(entry: SearchQueryHistoryEntity)

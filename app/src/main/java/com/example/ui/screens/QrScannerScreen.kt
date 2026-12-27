@@ -51,7 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -172,7 +172,12 @@ fun QrScannerScreen(
                                         val bitmap = BinaryBitmap(HybridBinarizer(source))
                                         val result = runCatching { reader.decode(bitmap) }.getOrNull()
                                         if (result != null && !result.text.isNullOrBlank()) {
-                                            scannedText = result.text.trim()
+                                            val decoded = result.text.trim()
+                                            ContextCompat.getMainExecutor(ctx).execute {
+                                                if (scannedText == null) {
+                                                    scannedText = decoded
+                                                }
+                                            }
                                         }
                                     } finally {
                                         reader.reset()

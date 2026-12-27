@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.NorthWest
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
@@ -227,6 +229,7 @@ fun BrowserShellScreen(
             progress = activeTab?.progress ?: 0,
             isBookmarked = ui.isActiveBookmarked,
             blockedCount = ui.blockedOnPageCount,
+            fillSequence = ui.addressFillSeq,
             onInputChange = viewModel::onAddressTextChanged,
             onFocusChange = { focused -> viewModel.setAddressEditing(focused) },
             onSubmit = { q ->
@@ -365,14 +368,15 @@ fun BrowserShellScreen(
                             )
                         }
 
-                        // One-tap built-in Password Vault autofill bar
+                        // One-tap built-in Password Vault autofill bar (positioned to avoid colliding with translation bar)
                         ui.vaultAutofillOffer?.let { offer ->
+                            val topAlign = ui.translationState.active && settings.bottomAddressBar
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 tonalElevation = 4.dp,
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
+                                    .align(if (topAlign) Alignment.TopCenter else Alignment.BottomCenter)
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .fillMaxWidth()
                             ) {
@@ -388,6 +392,12 @@ fun BrowserShellScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
                                     )
+                                    if (offer.matchCount > 1) {
+                                        val idx = (offer.matchIds.indexOf(offer.credentialId) + 1).coerceAtLeast(1)
+                                        TextButton(onClick = viewModel::cycleVaultAutofillOffer) {
+                                            Text("切换 $idx/${offer.matchCount}", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
                                     TextButton(onClick = viewModel::applyVaultAutofill) {
                                         Text("填入")
                                     }
@@ -480,6 +490,9 @@ fun BrowserShellScreen(
                                     SuggestionKind.SEARCH_HISTORY -> viewModel.submitAddressInput(item.target, forceSearch = true)
                                     else -> viewModel.loadUrlInTab(activeTab?.id ?: return@SuggestionsOverlay, item.target)
                                 }
+                            },
+                            onFillToInput = { item ->
+                                viewModel.fillAddressSuggestion(item.target)
                             },
                             modifier = Modifier.align(
                                 if (settings.bottomAddressBar) Alignment.BottomCenter else Alignment.TopCenter
@@ -732,6 +745,20 @@ fun BrowserShellScreen(
         )
     }
 
+    ui.pendingWifiDownloadConfirm?.let { (_, fileName) ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissWifiDownloadConfirm,
+            title = { Text("当前为移动数据网络") },
+            text = { Text("您开启了「仅 Wi-Fi 下载提示」，是否仍使用移动数据下载「$fileName」？") },
+            confirmButton = {
+                Button(onClick = viewModel::confirmWifiDownloadBypass) { Text("继续下载") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissWifiDownloadConfirm) { Text("暂不下载") }
+            }
+        )
+    }
+
     if (showSiteSecuritySheet && activeTab != null && activeTab.url.isNotBlank()) {
         val host = UrlUtils.extractHost(activeTab.url)
         val currentSite = siteSettingsMap[host] ?: SiteSettings(host = host)
@@ -749,7 +776,7 @@ fun BrowserShellScreen(
                 scope.launch { viewModel.runtime.siteConfigRepo.updateSiteSettings(host, transform) }
             },
             onReset = {
-                scope.launch { viewModel.runtime.siteConfigRepo.resetSiteSettings(host) }
+                viewModel.resetSiteSettingsForActiveTab()
             },
             onOpenFullSettings = { showSiteSettingsSheet = true },
             onOpenDiagnostics = viewModel::openPageDiagnostics,
@@ -773,7 +800,7 @@ fun BrowserShellScreen(
                 scope.launch { viewModel.runtime.siteConfigRepo.updateSiteSettings(host, transform) }
             },
             onReset = {
-                scope.launch { viewModel.runtime.siteConfigRepo.resetSiteSettings(host) }
+                viewModel.resetSiteSettingsForActiveTab()
             },
             onOpenDiagnostics = viewModel::openPageDiagnostics,
             onDismiss = { showSiteSettingsSheet = false }
@@ -1019,7 +1046,7 @@ private fun BrowserHomeContent(
             contentPadding = PaddingValues(vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier.fillMaxWidth().widthIn(max = 600.dp)
+            modifier = Modifier.weight(1f).fillMaxWidth().widthIn(max = 600.dp)
         ) {
             items(shortcuts, key = { it.id }) { sc ->
                 Column(
@@ -1226,6 +1253,7 @@ private fun FindInPageBar(
 private fun SuggestionsOverlay(
     suggestions: List<AddressSuggestion>,
     onSelect: (AddressSuggestion) -> Unit,
+    onFillToInput: (AddressSuggestion) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -1236,13 +1264,13 @@ private fun SuggestionsOverlay(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
-        LazyColumn(modifier = Modifier.fillMaxWidth().height(260.dp)) {
+        LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 280.dp)) {
             items(suggestions) { item ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelect(item) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val icon = when (item.kind) {
@@ -1257,6 +1285,16 @@ private fun SuggestionsOverlay(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(item.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(item.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (item.kind != SuggestionKind.ASK_AI) {
+                        IconButton(onClick = { onFillToInput(item) }) {
+                            Icon(
+                                imageVector = Icons.Default.NorthWest,
+                                contentDescription = "填入地址栏",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }

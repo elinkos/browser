@@ -44,6 +44,8 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -433,7 +435,7 @@ fun SettingsScreen(
                             title = "内置本地密码保险箱",
                             subtitle = "默认关闭；开启后使用 Android Keystore 加密保存并提示一键填入",
                             checked = settings.passwordVaultEnabled,
-                            onCheckedChange = { c -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(passwordVaultEnabled = c) } } }
+                            onCheckedChange = { c -> viewModel.setPasswordVaultEnabled(c) }
                         )
                         SettingsItem(
                             title = "管理已保存密码",
@@ -542,12 +544,17 @@ fun SettingsScreen(
                                 if (payload.isBlank()) {
                                     viewModel.showBanner("暂无本地崩溃日志")
                                 } else {
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "text/plain"
-                                        putExtra(Intent.EXTRA_TEXT, payload)
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching {
+                                        val safePayload = payload.take(80_000)
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_TEXT, safePayload)
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "导出崩溃日志").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }.onFailure {
+                                        viewModel.showBanner("无法唤起分享菜单：${it.message ?: "请重试"}")
                                     }
-                                    context.startActivity(Intent.createChooser(intent, "导出崩溃日志"))
                                 }
                             }
                         )
@@ -854,41 +861,117 @@ fun SettingsScreen(
     }
 
     if (showVaultDialog) {
+        var showAddVault by remember { mutableStateOf(false) }
+        var newHost by remember { mutableStateOf("") }
+        var newUser by remember { mutableStateOf("") }
+        var newPass by remember { mutableStateOf("") }
+        var revealedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
         AlertDialog(
             onDismissRequest = { showVaultDialog = false },
             title = { Text("已保存密码 (${savedCredentials.size})") },
             text = {
-                if (savedCredentials.isEmpty()) {
-                    Text("暂无保存的账号密码。开启「内置本地密码保险箱」后登录网页即可提示保存。", style = MaterialTheme.typography.bodySmall)
-                } else {
-                    LazyColumn(modifier = Modifier.fillMaxWidth().height(280.dp)) {
-                        items(savedCredentials, key = { it.id }) { cred ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(cred.host, style = MaterialTheme.typography.bodyMedium)
-                                    Text(
-                                        text = cred.username.ifBlank { "(无用户名)" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (showAddVault) {
+                        OutlinedTextField(
+                            value = newHost,
+                            onValueChange = { newHost = it },
+                            label = { Text("域名（如 github.com）") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newUser,
+                            onValueChange = { newUser = it },
+                            label = { Text("账号 / 邮箱") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newPass,
+                            onValueChange = { newPass = it },
+                            label = { Text("密码") },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                val h = com.example.common.UrlUtils.extractHost(newHost.trim()).ifBlank { newHost.trim() }
+                                if (h.isNotBlank() && newPass.isNotEmpty()) {
+                                    scope.launch {
+                                        viewModel.runtime.passwordVaultRepo.saveCredential(h, newUser.trim(), newPass)
+                                        viewModel.showBanner("已添加 $h 的账号密码")
+                                    }
+                                    newHost = ""; newUser = ""; newPass = ""; showAddVault = false
                                 }
-                                TextButton(onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("Password", cred.decryptedPassword()))
-                                    viewModel.showBanner("已复制 ${cred.host} 的密码")
-                                }) { Text("复制") }
-                                IconButton(onClick = {
-                                    scope.launch { viewModel.runtime.passwordVaultRepo.deleteCredential(cred.id) }
-                                }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                            }) { Text("保存") }
+                            TextButton(onClick = { showAddVault = false }) { Text("取消") }
+                        }
+                        HorizontalDivider()
+                    } else {
+                        TextButton(onClick = { showAddVault = true }) {
+                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("手动添加账号密码")
+                        }
+                    }
+
+                    if (savedCredentials.isEmpty()) {
+                        Text("暂无保存的账号密码。开启「内置本地密码保险箱」后登录网页即可提示保存，或点击上方手动添加。", style = MaterialTheme.typography.bodySmall)
+                    } else {
+                        LazyColumn(modifier = Modifier.fillMaxWidth().height(260.dp)) {
+                            items(savedCredentials, key = { it.id }) { cred ->
+                                val revealed = cred.id in revealedIds
+                                val plain = remember(cred.id, cred.encryptedPassword) { cred.decryptedPassword() }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(cred.host, style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            text = cred.username.ifBlank { "(无用户名)" },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (revealed) {
+                                            Text(
+                                                text = if (plain.isEmpty()) "⚠ 解密失败（请删除重存）" else plain,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontFamily = MonoFontFamily,
+                                                color = if (plain.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        revealedIds = if (revealed) revealedIds - cred.id else revealedIds + cred.id
+                                    }) {
+                                        Icon(
+                                            imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (revealed) "隐藏密码" else "显示密码",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    TextButton(onClick = {
+                                        if (plain.isEmpty()) {
+                                            viewModel.showBanner("该条密码无法解密，请删除后重新保存")
+                                        } else {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                            cm?.setPrimaryClip(android.content.ClipData.newPlainText("Password", plain))
+                                            viewModel.showBanner("已复制 ${cred.host} 的密码")
+                                        }
+                                    }) { Text("复制") }
+                                    IconButton(onClick = {
+                                        scope.launch { viewModel.runtime.passwordVaultRepo.deleteCredential(cred.id) }
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))
+                                    }
                                 }
+                                HorizontalDivider()
                             }
-                            HorizontalDivider()
                         }
                     }
                 }
@@ -942,13 +1025,24 @@ fun AdBlockScreen(
     onBack: () -> Unit
 ) {
     val adSettings by viewModel.adBlockSettings.collectAsStateWithLifecycle()
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     var showConsentDialog by remember { mutableStateOf(false) }
     var showAddSubDialog by remember { mutableStateOf(false) }
     var customRulesText by remember(adSettings.customRules) { mutableStateOf(adSettings.customRules) }
     var exceptionHostInput by remember { mutableStateOf("") }
 
+    androidx.compose.runtime.LaunchedEffect(ui.statusBannerMessage) {
+        val msg = ui.statusBannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearBanner()
+        }
+    }
+
     Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.settings_adblock)) },

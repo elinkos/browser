@@ -327,6 +327,7 @@ fun BrowserAddressBar(
     progress: Int,
     isBookmarked: Boolean,
     blockedCount: Int,
+    fillSequence: Int = 0,
     onInputChange: (String) -> Unit,
     onFocusChange: (Boolean) -> Unit,
     onSubmit: (String) -> Unit,
@@ -342,6 +343,13 @@ fun BrowserAddressBar(
     val focusRequester = remember { FocusRequester() }
     var textFieldValue by remember { mutableStateOf(TextFieldValue(input, TextRange(input.length))) }
     var wasEditing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(fillSequence) {
+        if (fillSequence > 0 && isEditing) {
+            textFieldValue = TextFieldValue(input, TextRange(input.length))
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
 
     LaunchedEffect(input, isEditing) {
         if (!isEditing) {
