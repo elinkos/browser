@@ -40,11 +40,11 @@ data class TranslationBatchOutcome(
 )
 
 /**
- * Immersive-Translate-inspired in-page translator:
- * - Injects a single stylesheet and uses `<font class="csci-tr-target">` (never breaks CSS `span` or inline/flex layouts).
- * - Strictly skips nav/header/footer/button/code/svg/inline elements so page layout stays rock-solid.
- * - Switches Bilingual / Replace / Original instantaneously via root CSS classes (zero DOM churn!).
- * - Parallel HTTP batching + in-memory translation cache + fast-fail circuit breaker.
+ * Non-destructive Immersive-Translate-faithful DOM translator:
+ * - NEVER moves or wraps existing child nodes (preserves React/Vue fibers, `>` CSS selectors, flex/grid items, links, icons).
+ * - Appends a single `<font class="csci-tr-target" translate="no">` sibling/child with clean scoped CSS.
+ * - Covers both semantic text blocks (p/h1-h6/li/blockquote/td/th/dd/dt/figcaption/summary) AND safe leaf text divs/spans/links.
+ * - Replace mode safely hides original text nodes via saved WeakMap values without destroying nested links/images/SVGs.
  */
 object InPageTranslator {
 
@@ -54,10 +54,7 @@ object InPageTranslator {
         .readTimeout(12, TimeUnit.SECONDS)
         .build()
 
-    // In-memory LRU-like cache: key = "$engine:$target:$text" -> translated
     private val textCache = ConcurrentHashMap<String, String>()
-
-    // Per-engine circuit breaker (10 min cooldown after failure)
     private val failedEngineUntilMs = ConcurrentHashMap<String, Long>()
     private const val COOLDOWN_MS = 10 * 60 * 1000L
 
@@ -90,11 +87,8 @@ object InPageTranslator {
         } else lang
     }
 
-    /**
-     * Injects clean CSS rules once. Mode switching becomes a 0ms class flip on `<html>`.
-     */
     fun buildEnsureStyleJs(mode: TranslationMode): String {
-        val modeClass = if (mode == TranslationMode.BILINGUAL) "csci-tr-bilingual" else "csci-tr-replace"
+        val isReplace = mode == TranslationMode.REPLACE
         return """
         (function(){
           try {
@@ -103,30 +97,32 @@ object InPageTranslator {
               var s = document.createElement('style');
               s.id = id;
               s.textContent = [
-                'font.csci-tr-target{display:block;margin:0.28em 0 0.1em 0;padding:0.08em 0 0.08em 0.52em;border-left:2px solid #0F766E;color:inherit;opacity:0.92;font-size:0.96em;font-weight:400;line-height:1.56;letter-spacing:0.01em;word-break:break-word;background:transparent;}',
-                'font.csci-tr-target.csci-tr-inline{display:inline;margin:0 0 0 0.35em;padding:0;border-left:none;opacity:0.88;}',
-                'html.csci-tr-replace .csci-tr-orig{display:none !important;}',
-                'html.csci-tr-replace font.csci-tr-target{margin:0;padding:0;border-left:none;opacity:1;font-size:inherit;}',
-                'html.csci-tr-off font.csci-tr-target{display:none !important;}',
-                'html.csci-tr-off .csci-tr-orig{display:inline !important;}'
+                'font.csci-tr-target{display:block;margin:0.3em 0 0.08em 0;padding:0.06em 0 0.06em 0.5em;border-left:2px solid rgba(15,118,110,0.65);color:inherit;opacity:0.9;font-size:0.95em;font-weight:400;line-height:1.55;word-break:break-word;white-space:normal;background:transparent;}',
+                'font.csci-tr-target.csci-tr-inline{display:inline;margin:0 0 0 0.3em;padding:0;border-left:none;opacity:0.9;}',
+                'html.csci-tr-replace font.csci-tr-target{margin:0;padding:0;border-left:none;opacity:1;font-size:inherit;}'
               ].join('\n');
               (document.head || document.documentElement).appendChild(s);
             }
-            var root = document.documentElement;
-            root.classList.remove('csci-tr-bilingual','csci-tr-replace','csci-tr-off');
-            root.classList.add('$modeClass');
+            window.__csciTrMode = ${if (isReplace) "'replace'" else "'bilingual'"};
+            window.__csciApplyTextVisibility && window.__csciApplyTextVisibility($isReplace);
+            document.documentElement.classList.toggle('csci-tr-replace', $isReplace);
           } catch (e) {}
         })();
         """.trimIndent()
     }
 
+    /**
+     * Switches between Bilingual and Replace WITHOUT destroying any element nodes, links, or React fibers.
+     */
     fun buildSwitchModeJs(mode: TranslationMode): String {
-        val modeClass = if (mode == TranslationMode.BILINGUAL) "csci-tr-bilingual" else "csci-tr-replace"
+        val isReplace = mode == TranslationMode.REPLACE
         return """
         (function(){
-          var r = document.documentElement;
-          r.classList.remove('csci-tr-bilingual','csci-tr-replace','csci-tr-off');
-          r.classList.add('$modeClass');
+          try {
+            window.__csciTrMode = ${if (isReplace) "'replace'" else "'bilingual'"};
+            document.documentElement.classList.toggle('csci-tr-replace', $isReplace);
+            if (window.__csciApplyTextVisibility) window.__csciApplyTextVisibility($isReplace);
+          } catch (e) {}
         })();
         """.trimIndent()
     }
@@ -135,6 +131,18 @@ object InPageTranslator {
         (function(){
           try {
             window.__csciAutoTrOn = true;
+            if (!window.__csciTextBackups) window.__csciTextBackups = [];
+            if (!window.__csciApplyTextVisibility) {
+              window.__csciApplyTextVisibility = function(hideOrig) {
+                var list = window.__csciTextBackups || [];
+                for (var i = 0; i < list.length; i++) {
+                  var item = list[i];
+                  if (item.node && item.node.nodeType === 3) {
+                    item.node.nodeValue = hideOrig ? '' : item.orig;
+                  }
+                }
+              };
+            }
             if (window.__csciAutoTrHooked) return;
             window.__csciAutoTrHooked = true;
             var timer = null;
@@ -145,15 +153,15 @@ object InPageTranslator {
                 if (window.__csciAutoTrOn && window.CsciTranslateBridge) {
                   window.CsciTranslateBridge.requestMore();
                 }
-              }, 350);
+              }, 380);
             }, { passive: true });
           } catch (e) {}
         })();
     """.trimIndent()
 
     /**
-     * Layout-safe viewport-first extraction inspired by Immersive Translate:
-     * Only picks readable block containers (never inline nav links, flex rows, buttons, badges).
+     * Walks readable paragraphs AND standalone leaf content blocks (GitHub README, Reddit, HN, docs, blogs).
+     * Strictly skips nav/header/footer/menu/toolbar/code/pre/flex-rows/buttons so layout never breaks.
      */
     fun buildExtractSegmentsJs(maxBatch: Int = 28): String {
         val targetIsZh = targetLanguageCode("google").startsWith("zh")
@@ -161,34 +169,70 @@ object InPageTranslator {
         (function(){
           try {
             window.__csciNextTid = window.__csciNextTid || 1;
-            var selector = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dd,dt,td,th,summary';
-            var skipClosest = 'script,style,noscript,code,pre,textarea,input,select,svg,button,nav,header,footer,[role="navigation"],[role="menu"],[contenteditable="true"],.csci-tr-target';
-            var nodes = document.querySelectorAll(selector);
+            window.__csciMeta = window.__csciMeta || {};
+            var blockSel = 'p,h1,h2,h3,h4,h5,h6,blockquote,figcaption,dd,dt,td,th,summary,article li,main li,.markdown-body li';
+            var leafSel = 'article div,main div,.markdown-body div,[data-testid="tweetText"],yt-formatted-string';
+            var skipClosest = 'script,style,noscript,code,pre,textarea,input,select,svg,button,nav,header,footer,[role="navigation"],[role="menu"],[role="tablist"],[role="toolbar"],[contenteditable="true"],.csci-tr-target';
+            var picked = new Set();
             var candidates = [];
             var vh = window.innerHeight || 800;
-            for (var i = 0; i < nodes.length; i++) {
-              var el = nodes[i];
-              if (el.getAttribute('data-csci-done') === '1') continue;
-              if (el.closest(skipClosest)) continue;
-              if (el.querySelector('p,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,table,pre')) continue;
-              var cs = window.getComputedStyle(el);
-              if (cs.display === 'none' || cs.visibility === 'hidden' || cs.display === 'flex' || cs.display === 'inline-flex' || cs.display === 'grid') {
-                // Skip multi-item flex/grid bars so layout is never corrupted
-                if ((cs.display === 'flex' || cs.display === 'inline-flex' || cs.display === 'grid') && el.children.length > 1) continue;
+
+            function getOwnText(el) {
+              var parts = [];
+              for (var i = 0; i < el.childNodes.length; i++) {
+                var ch = el.childNodes[i];
+                if (ch.nodeType === 3) {
+                  var v = (ch.nodeValue || '').trim();
+                  if (v) parts.push(v);
+                } else if (ch.nodeType === 1 && !ch.classList.contains('csci-tr-target')) {
+                  var tag = ch.tagName;
+                  if (tag === 'A' || tag === 'STRONG' || tag === 'B' || tag === 'EM' || tag === 'I' || tag === 'SPAN' || tag === 'SMALL' || tag === 'MARK' || tag === 'CODE') {
+                    var t = (ch.innerText || ch.textContent || '').trim();
+                    if (t) parts.push(t);
+                  }
+                }
               }
-              var raw = (el.innerText || '').replace(/\s+/g, ' ').trim();
-              if (raw.length < 4 || raw.length > 1200) continue;
-              if (/^[\d\s.,:%+\-/$€¥£@#()\[\]/]+$/.test(raw)) continue;
+              return parts.join(' ').replace(/\s+/g, ' ').trim();
+            }
+
+            function consider(el, isLeaf) {
+              if (!el || picked.has(el)) return;
+              if (el.getAttribute('data-csci-done') === '1') return;
+              if (el.closest(skipClosest)) return;
+              if (isLeaf && el.children.length > 2) return;
+              if (isLeaf && el.querySelector('p,h1,h2,h3,h4,h5,h6,ul,ol,table,div,article,section,img,svg,video,button,input')) return;
+              if (!isLeaf && el.tagName === 'LI' && el.querySelector('ul,ol')) {
+                // Only use own text before nested list
+              } else if (!isLeaf && el.querySelector('p,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,table,pre')) {
+                return;
+              }
+              var cs = window.getComputedStyle(el);
+              if (cs.display === 'none' || cs.visibility === 'hidden') return;
+              if (cs.display === 'flex' || cs.display === 'inline-flex' || cs.display === 'grid') return;
+              if (cs.whiteSpace === 'nowrap' && isLeaf) return;
+
+              var raw = isLeaf ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : getOwnText(el);
+              if (raw.length < (isLeaf ? 10 : 4) || raw.length > 1200) return;
+              if (/^[\d\s.,:%+\-/$€¥£@#()\[\]/]+$/.test(raw)) return;
               var rect = el.getBoundingClientRect();
-              if (rect.width < 36 || rect.height < 10) continue;
+              if (rect.width < 48 || rect.height < 12) return;
               if ($targetIsZh) {
                 var zhCount = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
-                if (zhCount > 0 && zhCount / raw.length > 0.45) continue;
+                if (zhCount > 0 && zhCount / raw.length > 0.45) return;
               }
-              var inView = rect.bottom >= -150 && rect.top <= vh + 400;
+              var inView = rect.bottom >= -120 && rect.top <= vh + 420;
               var dist = inView ? Math.abs(rect.top) : Math.abs(rect.top) + 10000;
-              candidates.push({ el: el, txt: raw, dist: dist });
+              picked.add(el);
+              candidates.push({ el: el, txt: raw, dist: dist, inline: (cs.display === 'inline' || cs.display === 'inline-block') });
             }
+
+            var blocks = document.querySelectorAll(blockSel);
+            for (var i = 0; i < blocks.length; i++) consider(blocks[i], false);
+            var leaves = document.querySelectorAll(leafSel);
+            for (var k = 0; k < leaves.length && candidates.length < 240; k++) {
+              if (!leaves[k].closest(blockSel)) consider(leaves[k], true);
+            }
+
             candidates.sort(function(a, b){ return a.dist - b.dist; });
             var take = candidates.slice(0, $maxBatch);
             var out = [];
@@ -198,6 +242,7 @@ object InPageTranslator {
               if (!tid) {
                 tid = String(window.__csciNextTid++);
                 c.el.setAttribute('data-csci-tid', tid);
+                window.__csciMeta[tid] = { inline: c.inline };
               }
               c.el.setAttribute('data-csci-done', '1');
               out.push({ id: Number(tid), text: c.txt });
@@ -211,12 +256,12 @@ object InPageTranslator {
     }
 
     /**
-     * Batch-applies translations using `<font class="csci-tr-target">` in a single evaluateJavascript call.
-     * Wraps original children in `<font class="csci-tr-orig">` so Replace mode preserves links/styles & restores instantly!
+     * NON-DESTRUCTIVE injection: leaves EVERY original DOM node untouched in place!
+     * Appends a single `<font class="csci-tr-target" translate="no">` node.
      */
     fun buildApplyBatchJs(translations: Map<Int, String>): String {
         if (translations.isEmpty()) return ""
-        val sb = StringBuilder("(function(){try{var m={")
+        val sb = StringBuilder("(function(){try{window.__csciTextBackups=window.__csciTextBackups||[];var m={")
         var first = true
         for ((id, text) in translations) {
             if (!first) sb.append(',')
@@ -226,19 +271,42 @@ object InPageTranslator {
         sb.append(
             """
             };
+            var hideOrig = (window.__csciTrMode === 'replace');
+            function backupTextNodes(root) {
+              var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+                acceptNode: function(n) {
+                  if (!n.nodeValue || !n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+                  if (n.parentElement && n.parentElement.closest('.csci-tr-target,code,pre')) return NodeFilter.FILTER_REJECT;
+                  return NodeFilter.FILTER_ACCEPT;
+                }
+              });
+              var node;
+              while ((node = walker.nextNode())) {
+                if (!node.__csciBackedUp) {
+                  node.__csciBackedUp = true;
+                  window.__csciTextBackups.push({ node: node, orig: node.nodeValue });
+                  if (hideOrig) node.nodeValue = '';
+                }
+              }
+            }
             Object.keys(m).forEach(function(tid){
               var el = document.querySelector('[data-csci-tid="' + tid + '"]');
               if (!el) return;
-              var old = el.querySelector(':scope > font.csci-tr-target');
-              if (old) { old.textContent = m[tid]; return; }
-              var origWrap = document.createElement('font');
-              origWrap.className = 'csci-tr-orig';
-              while (el.firstChild) origWrap.appendChild(el.firstChild);
-              el.appendChild(origWrap);
+              var existing = el.querySelector(':scope > font.csci-tr-target');
+              if (existing) { existing.textContent = m[tid]; return; }
+              backupTextNodes(el);
               var target = document.createElement('font');
-              target.className = 'csci-tr-target';
+              var isInline = window.__csciMeta && window.__csciMeta[tid] && window.__csciMeta[tid].inline;
+              target.className = isInline ? 'csci-tr-target csci-tr-inline' : 'csci-tr-target';
+              target.setAttribute('translate', 'no');
               target.textContent = m[tid];
-              el.appendChild(target);
+              // Insert right before nested ul/ol inside LI if present; otherwise append cleanly
+              var nestedList = (el.tagName === 'LI') ? el.querySelector(':scope > ul, :scope > ol') : null;
+              if (nestedList) {
+                el.insertBefore(target, nestedList);
+              } else {
+                el.appendChild(target);
+              }
             });
             }catch(e){}})();
             """.trimIndent()
@@ -250,15 +318,19 @@ object InPageTranslator {
         (function(){
           try {
             window.__csciAutoTrOn = false;
-            var r = document.documentElement;
-            r.classList.remove('csci-tr-bilingual','csci-tr-replace','csci-tr-off');
+            window.__csciTrMode = 'bilingual';
+            document.documentElement.classList.remove('csci-tr-replace');
+            if (window.__csciTextBackups) {
+              for (var i = 0; i < window.__csciTextBackups.length; i++) {
+                var item = window.__csciTextBackups[i];
+                if (item.node && item.node.nodeType === 3) {
+                  item.node.nodeValue = item.orig;
+                  item.node.__csciBackedUp = false;
+                }
+              }
+              window.__csciTextBackups = [];
+            }
             document.querySelectorAll('font.csci-tr-target').forEach(function(n){ n.remove(); });
-            document.querySelectorAll('font.csci-tr-orig').forEach(function(wrap){
-              var parent = wrap.parentNode;
-              if (!parent) return;
-              while (wrap.firstChild) parent.insertBefore(wrap.firstChild, wrap);
-              wrap.remove();
-            });
             document.querySelectorAll('[data-csci-done]').forEach(function(n){ n.removeAttribute('data-csci-done'); });
           } catch (e) {}
         })();
