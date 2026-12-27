@@ -1,24 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Ultra-flat modern minimalist browser card icon (Jade default) -->
+<!-- Crisp negative-space geometric globe ribbon browser icon (Jade Default) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Crisp flat white browser rounded frame -->
+    <!-- Pure white solid browser sphere -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M34,32 L74,32 Q80,32 80,38 L80,70 Q80,76 74,76 L34,76 Q28,76 28,70 L28,38 Q28,32 34,32 Z" />
-    <!-- Flat mint top bar -->
-    <path
-        android:fillColor="#CCFBF1"
-        android:pathData="M34,32 L74,32 Q80,32 80,38 L80,45 L28,45 L28,38 Q28,32 34,32 Z" />
-    <!-- Minimal flat address pill dot -->
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z" />
+    <!-- Sweeping negative-space latitude arc (cuts cleanly through sphere like a modern browser mark) -->
     <path
         android:fillColor="#0F766E"
-        android:pathData="M36,37 L48,37 Q50,37 50,38.5 Q50,40 48,40 L36,40 Q34,40 34,38.5 Q34,37 36,37 Z" />
-    <!-- Flat geometric cyan horizon wave -->
+        android:pathData="M26,56 C38,44 64,42 82,50 L82,56 C64,48 39,50 26,62 Z" />
+    <!-- Second graceful negative-space longitude sweep -->
     <path
-        android:fillColor="#14B8A6"
-        android:pathData="M28,60 Q45,50 60,59 T80,55 L80,70 Q80,76 74,76 L34,76 Q28,76 28,70 Z" />
+        android:fillColor="#0F766E"
+        android:pathData="M56,26 C46,42 46,66 56,82 L50,82 C40,66 40,42 50,26 Z" />
 </vector>

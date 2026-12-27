@@ -362,6 +362,14 @@ fun SettingsScreen(
                             onCheckedChange = { c -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(archiveBookmarkBody = c) } } }
                         )
                     }
+                    if (matchesSearch("翻译", "悬浮球", "沉浸式", "translate")) {
+                        SettingsSwitchItem(
+                            title = "悬浮翻译球",
+                            subtitle = "在网页右侧边缘显示可拖动的快捷翻译按钮（点击即译 / 再点恢复）",
+                            checked = settings.floatingTranslateBall,
+                            onCheckedChange = { c -> scope.launch { viewModel.runtime.settingsRepo.update { it.copy(floatingTranslateBall = c) } } }
+                        )
+                    }
                     if (matchesSearch("下载", "线程", "并发", "wifi")) {
                         SettingsItem(
                             title = "默认下载线程数",

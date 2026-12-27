@@ -137,7 +137,8 @@ class AiChatClient {
     suspend fun completeOnce(
         provider: AiProviderConfig,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        temperature: Double? = null
     ): Result<String> = withContext(Dispatchers.IO) {
         val apiKey = LocalSecretCipher.decrypt(provider.encryptedApiKey)
         if (!provider.isKeyOptional() && apiKey.isBlank()) {
@@ -147,7 +148,7 @@ class AiChatClient {
             AiChatMessage("system", systemPrompt),
             AiChatMessage("user", userPrompt.take(12_000))
         )
-        val payload = buildChatPayload(provider.model, messages, stream = false)
+        val payload = buildChatPayload(provider.model, messages, stream = false, temperature = temperature)
         val reqBuilder = Request.Builder()
             .url(normalizeChatCompletionsUrl(provider.baseUrl))
             .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -198,10 +199,20 @@ class AiChatClient {
         }
     }
 
-    private fun buildChatPayload(model: String, messages: List<AiChatMessage>, stream: Boolean): String {
+    private fun buildChatPayload(
+        model: String,
+        messages: List<AiChatMessage>,
+        stream: Boolean,
+        temperature: Double? = null
+    ): String {
         @Serializable
-        data class Req(val model: String, val messages: List<AiChatMessage>, val stream: Boolean)
-        return json.encodeToString(Req(model, messages, stream))
+        data class Req(
+            val model: String,
+            val messages: List<AiChatMessage>,
+            val stream: Boolean,
+            val temperature: Double? = null
+        )
+        return json.encodeToString(Req(model, messages, stream, temperature))
     }
 
     private fun extractDelta(jsonText: String): String? {

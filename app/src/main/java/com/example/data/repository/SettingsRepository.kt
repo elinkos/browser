@@ -40,6 +40,7 @@ data class BrowserSettings(
     val downloadThreadCount: Int = 4,
     val downloadWifiOnly: Boolean = false,
     val appIconStyle: String = "jade",
+    val floatingTranslateBall: Boolean = true,
     val pageZoomPercent: Int = 100,
     val edgeSwipeGestures: Boolean = false,
     val lowMemoryMode: Boolean = false,
@@ -82,6 +83,7 @@ class SettingsRepository(private val context: Context) {
         val DOWNLOAD_THREAD_COUNT = intPreferencesKey("download_thread_count")
         val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
         val APP_ICON_STYLE = stringPreferencesKey("app_icon_style")
+        val FLOATING_TRANSLATE_BALL = booleanPreferencesKey("floating_translate_ball")
         val PAGE_ZOOM = intPreferencesKey("page_zoom")
         val EDGE_GESTURES = booleanPreferencesKey("edge_gestures")
         val LOW_MEMORY = booleanPreferencesKey("low_memory")
@@ -124,6 +126,7 @@ class SettingsRepository(private val context: Context) {
             downloadThreadCount = (prefs[Keys.DOWNLOAD_THREAD_COUNT] ?: 4).coerceIn(1, 8),
             downloadWifiOnly = prefs[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
             appIconStyle = prefs[Keys.APP_ICON_STYLE] ?: "jade",
+            floatingTranslateBall = prefs[Keys.FLOATING_TRANSLATE_BALL] ?: true,
             pageZoomPercent = (prefs[Keys.PAGE_ZOOM] ?: 100).coerceIn(50, 200),
             edgeSwipeGestures = prefs[Keys.EDGE_GESTURES] ?: false,
             lowMemoryMode = prefs[Keys.LOW_MEMORY] ?: false,
@@ -206,6 +209,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.DOWNLOAD_THREAD_COUNT] = next.downloadThreadCount.coerceIn(1, 8)
             prefs[Keys.DOWNLOAD_WIFI_ONLY] = next.downloadWifiOnly
             prefs[Keys.APP_ICON_STYLE] = next.appIconStyle
+            prefs[Keys.FLOATING_TRANSLATE_BALL] = next.floatingTranslateBall
             prefs[Keys.PAGE_ZOOM] = next.pageZoomPercent.coerceIn(50, 200)
             prefs[Keys.EDGE_GESTURES] = next.edgeSwipeGestures
             prefs[Keys.LOW_MEMORY] = next.lowMemoryMode

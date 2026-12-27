@@ -51,6 +51,9 @@ import com.example.services.ai.AiStreamEvent
 import com.example.services.capture.PageCaptureService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -841,6 +844,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             translationCache.remove(tab.id)
             wv.evaluateJavascript(InPageTranslator.restoreOriginalJs, null)
         }
+        wv.evaluateJavascript(InPageTranslator.buildEnsureStyleJs(mode), null)
         wv.evaluateJavascript(InPageTranslator.enableScrollAutoTranslateJs, null)
 
         val prevDone = if (continueExisting) (translationCache[tab.id]?.size ?: 0) else 0
@@ -860,11 +864,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        val extractDelayMs = if (continueExisting) 0L else 120L
+        val extractDelayMs = if (continueExisting) 0L else 60L
         viewModelScope.launch {
             if (extractDelayMs > 0) delay(extractDelayMs)
             withContext(Dispatchers.Main) {
-                wv.evaluateJavascript(InPageTranslator.buildExtractSegmentsJs(maxBatch = 60)) { raw ->
+                wv.evaluateJavascript(InPageTranslator.buildExtractSegmentsJs(maxBatch = 28)) { raw ->
                     val extraction = InPageTranslator.parseExtractionResult(raw)
                     val segments = extraction.segments
                     if (segments.isEmpty()) {
@@ -891,42 +895,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     translationJob = viewModelScope.launch {
                         val results = LinkedHashMap<Int, String>(translationCache[tab.id].orEmpty())
                         var anyError: String? = null
-                        // Immersive-style fast first paint: first 10 visible blocks immediately, then larger parallel chunks
-                        val batches = if (segments.size > 12) {
-                            val first = listOf(segments.take(10))
-                            val chunkSize = if (providerId == "ai") 20 else 14
-                            first + segments.drop(10).chunked(chunkSize)
-                        } else {
-                            listOf(segments)
-                        }
+                        // Immersive-style parallel batching: smaller chunks dispatched concurrently so AI & web return fast!
+                        val chunkSize = if (providerId == "ai") 7 else 10
+                        val batches = segments.chunked(chunkSize)
 
-                        for (batch in batches) {
-                            val res = InPageTranslator.translateBatch(
-                                providerId = providerId,
-                                segments = batch,
-                                aiClient = runtime.aiClient,
-                                aiProvider = aiSettings.value.activeProvider,
-                                aiConfigured = aiCfg
-                            )
-                            res.onSuccess { outcome ->
-                                outcome.translations.forEach { (id, tr) ->
-                                    results[id] = tr
-                                    withContext(Dispatchers.Main) {
-                                        wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
+                        coroutineScope {
+                            batches.map { batch ->
+                                async(Dispatchers.IO) {
+                                    val res = InPageTranslator.translateBatch(
+                                        providerId = providerId,
+                                        segments = batch,
+                                        aiClient = runtime.aiClient,
+                                        aiProvider = aiSettings.value.activeProvider,
+                                        aiConfigured = aiCfg
+                                    )
+                                    res.onSuccess { outcome ->
+                                        val js = InPageTranslator.buildApplyBatchJs(outcome.translations)
+                                        val currentSize = synchronized(results) {
+                                            results.putAll(outcome.translations)
+                                            results.size
+                                        }
+                                        withContext(Dispatchers.Main) {
+                                            if (js.isNotEmpty()) wv.evaluateJavascript(js, null)
+                                            _uiState.update { st ->
+                                                st.copy(
+                                                    translationState = st.translationState.copy(
+                                                        doneCount = currentSize,
+                                                        engineLabel = outcome.usedEngineLabel.ifBlank { st.translationState.engineLabel }
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }.onFailure { err ->
+                                        anyError = err.message ?: "翻译请求失败"
                                     }
                                 }
-                                if (outcome.usedEngineLabel.isNotBlank()) {
-                                    _uiState.update {
-                                        it.copy(translationState = it.translationState.copy(engineLabel = outcome.usedEngineLabel))
-                                    }
-                                }
-                            }.onFailure { err ->
-                                anyError = err.message ?: "翻译请求失败"
-                            }
-                            _uiState.update {
-                                it.copy(translationState = it.translationState.copy(doneCount = results.size))
-                            }
-                            if (anyError != null && results.size == prevDone) break
+                            }.awaitAll()
                         }
 
                         if (results.isNotEmpty()) {
@@ -972,15 +976,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun switchTranslationMode(mode: TranslationMode) {
         val tab = _uiState.value.activeTab ?: return
         val wv = runtime.webRegistry.getExisting(tab.id) ?: return
-        val cached = translationCache[tab.id]
         _uiState.update { it.copy(translationState = it.translationState.copy(mode = mode)) }
-        if (cached.isNullOrEmpty()) {
+        if (translationCache[tab.id].isNullOrEmpty()) {
             translateActivePage(mode)
             return
         }
-        cached.forEach { (id, tr) ->
-            wv.evaluateJavascript(InPageTranslator.buildApplyTranslationJs(id, tr, mode), null)
-        }
+        // Instant 0ms CSS class toggle (never rebuilds DOM!)
+        wv.evaluateJavascript(InPageTranslator.buildSwitchModeJs(mode), null)
     }
 
     fun restoreOriginalPage() {

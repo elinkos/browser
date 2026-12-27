@@ -15,6 +15,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -60,6 +62,7 @@ import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -106,6 +109,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -390,6 +394,43 @@ fun BrowserShellScreen(
                                     IconButton(onClick = viewModel::dismissVaultAutofillOffer, modifier = Modifier.size(30.dp)) {
                                         Icon(Icons.Default.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
                                     }
+                                }
+                            }
+                        }
+
+                        // Draggable floating Immersive Translate orb (right edge)
+                        if (settings.floatingTranslateBall && ui.fullscreenView == null && !ui.forceLandscape) {
+                            var ballOffsetY by remember { mutableFloatStateOf(0f) }
+                            Surface(
+                                shape = CircleShape,
+                                color = if (ui.translationState.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                                tonalElevation = 6.dp,
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .offset { IntOffset(0, ballOffsetY.toInt()) }
+                                    .padding(end = 10.dp)
+                                    .size(44.dp)
+                                    .pointerInput(Unit) {
+                                        detectVerticalDragGestures { _, dragAmount ->
+                                            ballOffsetY = (ballOffsetY + dragAmount).coerceIn(-520f, 520f)
+                                        }
+                                    }
+                                    .clickable {
+                                        if (ui.translationState.active) {
+                                            viewModel.restoreOriginalPage()
+                                        } else {
+                                            viewModel.translateActivePage()
+                                        }
+                                    }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Translate,
+                                        contentDescription = if (ui.translationState.active) "关闭翻译" else "沉浸式翻译",
+                                        tint = if (ui.translationState.active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
                         }
