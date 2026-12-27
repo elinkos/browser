@@ -38,9 +38,12 @@ import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -509,7 +512,7 @@ fun HistoryScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun DownloadsScreen(
     viewModel: BrowserViewModel,
@@ -522,7 +525,65 @@ fun DownloadsScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var statusMap by remember { mutableStateOf<Map<Long, Pair<String, Int>>>(emptyMap()) }
+    var localFiles by remember { mutableStateOf<List<com.example.services.capture.LocalDownloadFile>>(emptyList()) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeFilter by remember { mutableStateOf("all") } // all, active, done, apk, local
     var showNewDownloadDialog by remember { mutableStateOf(false) }
+    var deleteTaskTarget by remember { mutableStateOf<com.example.services.capture.MultiThreadDownloadTask?>(null) }
+    var deleteLocalTarget by remember { mutableStateOf<com.example.services.capture.LocalDownloadFile?>(null) }
+    var refreshTick by remember { mutableStateOf(0) }
+    val formatter = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+
+    fun formatSize(bytes: Long): String {
+        if (bytes <= 0L) return "0 B"
+        return when {
+            bytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "%.2f GB", bytes / (1024f * 1024f * 1024f))
+            bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+            bytes >= 1024L -> String.format(Locale.US, "%d KB", bytes / 1024L)
+            else -> "$bytes B"
+        }
+    }
+
+    fun resolveViewUri(uriString: String): android.net.Uri {
+        return if (uriString.startsWith("content://")) {
+            android.net.Uri.parse(uriString)
+        } else {
+            androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                java.io.File(uriString)
+            )
+        }
+    }
+
+    fun openDownloadUri(uriString: String, fileName: String, mimeType: String) {
+        val isApk = fileName.endsWith(".apk", true)
+        runCatching {
+            val uri = resolveViewUri(uriString)
+            val mime = if (isApk) "application/vnd.android.package-archive" else mimeType.ifBlank { "*/*" }
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            viewModel.showBanner("无法直接打开文件：${it.message ?: "请检查权限或文件是否存在"}")
+        }
+    }
+
+    fun shareDownloadUri(uriString: String, fileName: String, mimeType: String) {
+        runCatching {
+            val uri = resolveViewUri(uriString)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = mimeType.ifBlank { "*/*" }
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "分享 $fileName").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            viewModel.showBanner("无法分享此文件：${it.message ?: "文件可能已被移动"}")
+        }
+    }
 
     LaunchedEffect(ui.statusBannerMessage) {
         val msg = ui.statusBannerMessage
@@ -530,6 +591,10 @@ fun DownloadsScreen(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearBanner()
         }
+    }
+
+    LaunchedEffect(mtTasks.size, refreshTick) {
+        localFiles = viewModel.runtime.multiThreadDownloader.scanLocalDownloadedFiles()
     }
 
     LaunchedEffect(records) {
@@ -564,6 +629,54 @@ fun DownloadsScreen(
         }
     }
 
+    val knownUris = remember(mtTasks) { mtTasks.mapNotNull { it.savedUri.takeIf { u -> u.isNotBlank() } }.toSet() }
+    val knownFileNames = remember(mtTasks, records) {
+        (mtTasks.filter { it.status == com.example.services.capture.DownloadTaskStatus.COMPLETED }.map { it.fileName } +
+            records.map { it.fileName }).toSet()
+    }
+    val extraLocalFiles = remember(localFiles, knownUris, knownFileNames, activeFilter, searchQuery) {
+        val base = if (activeFilter == "local") localFiles
+        else localFiles.filter { it.uriString !in knownUris && it.name !in knownFileNames }
+        base.filter { f ->
+            val matchQ = searchQuery.isBlank() || f.name.contains(searchQuery, true)
+            val matchF = when (activeFilter) {
+                "all", "done", "local" -> true
+                "apk" -> f.name.endsWith(".apk", true)
+                else -> false
+            }
+            matchQ && matchF
+        }
+    }
+    val filteredMtTasks = remember(mtTasks, activeFilter, searchQuery) {
+        if (activeFilter == "local") emptyList()
+        else mtTasks.filter { t ->
+            val matchQ = searchQuery.isBlank() || t.fileName.contains(searchQuery, true) || t.url.contains(searchQuery, true)
+            val matchF = when (activeFilter) {
+                "all" -> true
+                "active" -> t.status != com.example.services.capture.DownloadTaskStatus.COMPLETED
+                "done" -> t.status == com.example.services.capture.DownloadTaskStatus.COMPLETED
+                "apk" -> t.fileName.endsWith(".apk", true)
+                else -> true
+            }
+            matchQ && matchF
+        }
+    }
+    val filteredRecords = remember(records, statusMap, activeFilter, searchQuery) {
+        if (activeFilter == "local") emptyList()
+        else records.filter { r ->
+            val st = statusMap[r.systemDownloadId]?.first ?: ""
+            val matchQ = searchQuery.isBlank() || r.fileName.contains(searchQuery, true) || r.url.contains(searchQuery, true)
+            val matchF = when (activeFilter) {
+                "all" -> true
+                "active" -> st != "已完成"
+                "done" -> st == "已完成"
+                "apk" -> r.fileName.endsWith(".apk", true)
+                else -> true
+            }
+            matchQ && matchF
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -572,6 +685,11 @@ fun DownloadsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.nav_back))
+                    }
+                },
+                actions = {
+                    IconButton(onClick = { refreshTick++ }) {
+                        Icon(Icons.Default.Refresh, contentDescription = "扫描本地下载目录")
                     }
                 }
             )
@@ -582,153 +700,259 @@ fun DownloadsScreen(
             }
         }
     ) { padding ->
-        if (mtTasks.isEmpty() && records.isEmpty()) {
-            EmptyState(Icons.Default.Download, stringResource(R.string.downloads_empty), modifier = Modifier.padding(padding))
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("搜索文件或下载链接...") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
             ) {
-                items(mtTasks, key = { "mt_${it.id}" }) { task ->
-                    val isRunning = task.status == com.example.services.capture.DownloadTaskStatus.RUNNING
-                    val isPaused = task.status == com.example.services.capture.DownloadTaskStatus.PAUSED ||
-                        task.status == com.example.services.capture.DownloadTaskStatus.FAILED
-                    val speedText = when {
-                        !isRunning || task.speedBytesPerSec <= 0L -> ""
-                        task.speedBytesPerSec >= 1024L * 1024L -> String.format(Locale.US, " · %.2f MB/s", task.speedBytesPerSec / (1024f * 1024f))
-                        else -> String.format(Locale.US, " · %d KB/s", task.speedBytesPerSec / 1024L)
-                    }
-                    Surface(
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Spacer(Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(task.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val sizeLabel = if (task.totalBytes > 0) {
-                                        String.format(Locale.US, "%.1f/%.1f MB", task.downloadedBytes / (1024f * 1024f), task.totalBytes / (1024f * 1024f))
-                                    } else {
-                                        String.format(Locale.US, "%.1f MB", task.downloadedBytes / (1024f * 1024f))
+                listOf(
+                    "all" to "全部",
+                    "active" to "下载中",
+                    "done" to "已完成",
+                    "apk" to "安装包",
+                    "local" to "本地目录 (${localFiles.size})"
+                ).forEach { (id, label) ->
+                    FilterChip(
+                        selected = activeFilter == id,
+                        onClick = { activeFilter = id },
+                        label = { Text(label) }
+                    )
+                }
+            }
+
+            if (filteredMtTasks.isEmpty() && filteredRecords.isEmpty() && extraLocalFiles.isEmpty()) {
+                EmptyState(
+                    Icons.Default.Download,
+                    if (searchQuery.isBlank() && activeFilter == "all") stringResource(R.string.downloads_empty) else "当前分类下暂无文件",
+                    subtitle = "所有文件保存在 Downloads/CSCI 目录，重启应用不会丢失",
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(filteredMtTasks, key = { "mt_${it.id}" }) { task ->
+                        val isRunning = task.status == com.example.services.capture.DownloadTaskStatus.RUNNING
+                        val isCompleted = task.status == com.example.services.capture.DownloadTaskStatus.COMPLETED
+                        val isPaused = task.status == com.example.services.capture.DownloadTaskStatus.PAUSED ||
+                            task.status == com.example.services.capture.DownloadTaskStatus.FAILED
+                        val fileExists = remember(task.id, task.savedUri, isCompleted, refreshTick) {
+                            !isCompleted || task.savedUri.isBlank() || viewModel.runtime.multiThreadDownloader.checkFileExists(task.savedUri)
+                        }
+                        val speedText = when {
+                            !isRunning || task.speedBytesPerSec <= 0L -> ""
+                            task.speedBytesPerSec >= 1024L * 1024L -> String.format(Locale.US, " · %.2f MB/s", task.speedBytesPerSec / (1024f * 1024f))
+                            else -> String.format(Locale.US, " · %d KB/s", task.speedBytesPerSec / 1024L)
+                        }
+                        Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (isCompleted) Icons.Default.InsertDriveFile else Icons.Default.Download,
+                                        contentDescription = null,
+                                        tint = if (fileExists) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(task.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val sizeLabel = if (task.totalBytes > 0) {
+                                            if (isCompleted) formatSize(task.totalBytes)
+                                            else "${formatSize(task.downloadedBytes)} / ${formatSize(task.totalBytes)}"
+                                        } else formatSize(task.downloadedBytes)
+                                        val statusLabel = if (isCompleted && !fileExists) "文件已移除" else "${task.status.labelZh}${if (!isCompleted) " (${task.threadCount}线程)" else ""}"
+                                        Text(
+                                            text = "$statusLabel · $sizeLabel · ${formatter.format(Date(task.createdAt))}$speedText",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = if (isCompleted && !fileExists) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Text(
-                                        text = "${task.status.labelZh} (${task.threadCount}线程) · $sizeLabel$speedText",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                    if (isRunning) {
+                                        IconButton(onClick = { viewModel.runtime.multiThreadDownloader.pauseTask(task.id) }) {
+                                            Icon(Icons.Default.Pause, contentDescription = "暂停")
+                                        }
+                                    } else if (isPaused) {
+                                        IconButton(onClick = { viewModel.runtime.multiThreadDownloader.startTask(task.id) }) {
+                                            Icon(Icons.Default.PlayArrow, contentDescription = "继续")
+                                        }
+                                    }
+                                    IconButton(onClick = {
+                                        if (isCompleted && fileExists && task.savedUri.isNotBlank()) {
+                                            deleteTaskTarget = task
+                                        } else {
+                                            viewModel.runtime.multiThreadDownloader.removeTask(task.id)
+                                        }
+                                    }) {
+                                        Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (task.totalBytes > 0 && !isCompleted) {
+                                    LinearProgressIndicator(
+                                        progress = { task.progressPercent / 100f },
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                 }
-                                if (isRunning) {
-                                    IconButton(onClick = { viewModel.runtime.multiThreadDownloader.pauseTask(task.id) }) {
-                                        Icon(Icons.Default.Pause, contentDescription = "暂停")
-                                    }
-                                } else if (isPaused) {
-                                    IconButton(onClick = { viewModel.runtime.multiThreadDownloader.startTask(task.id) }) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = "继续")
-                                    }
+                                task.errorMessage?.let { err ->
+                                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                                 }
-                                IconButton(onClick = { viewModel.runtime.multiThreadDownloader.removeTask(task.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            if (task.totalBytes > 0 && task.status != com.example.services.capture.DownloadTaskStatus.COMPLETED) {
-                                LinearProgressIndicator(
-                                    progress = { task.progressPercent / 100f },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                            task.errorMessage?.let { err ->
-                                Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            }
-                            if (task.savedLocation.isNotBlank()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "已保存：${task.savedLocation}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (task.savedUri.isNotBlank()) {
-                                        val isApk = task.fileName.endsWith(".apk", true)
-                                        TextButton(onClick = {
-                                            runCatching {
-                                                val uri = if (task.savedUri.startsWith("content://")) {
-                                                    android.net.Uri.parse(task.savedUri)
-                                                } else {
-                                                    androidx.core.content.FileProvider.getUriForFile(
-                                                        context,
-                                                        "${context.packageName}.fileprovider",
-                                                        java.io.File(task.savedUri)
-                                                    )
-                                                }
-                                                val mime = if (isApk) "application/vnd.android.package-archive"
-                                                else task.mimeType.ifBlank { "*/*" }
-                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(uri, mime)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                }
-                                                context.startActivity(intent)
-                                            }.onFailure {
-                                                viewModel.showBanner("无法直接打开文件：${it.message ?: "请检查安装未知应用权限"}")
+                                if (task.savedLocation.isNotBlank() && isCompleted && fileExists) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = task.savedLocation,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (task.savedUri.isNotBlank()) {
+                                            val isApk = task.fileName.endsWith(".apk", true)
+                                            IconButton(onClick = { shareDownloadUri(task.savedUri, task.fileName, task.mimeType) }, modifier = Modifier.size(34.dp)) {
+                                                Icon(Icons.Default.Share, contentDescription = "分享", modifier = Modifier.size(16.dp))
                                             }
-                                        }) {
-                                            Text(if (isApk) "安装" else "打开")
+                                            TextButton(onClick = { openDownloadUri(task.savedUri, task.fileName, task.mimeType) }) {
+                                                Text(if (isApk) "安装" else "打开")
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
 
-                items(records, key = { it.systemDownloadId }) { item ->
-                    val statusText = statusMap[item.systemDownloadId]?.first ?: "已入队"
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-                                val uri = dm?.getUriForDownloadedFile(item.systemDownloadId)
-                                if (uri != null) {
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    }
-                                    runCatching { context.startActivity(intent) }
+                    items(extraLocalFiles, key = { "local_${it.uriString}" }) { file ->
+                        Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth().clickable { openDownloadUri(file.uriString, file.name, file.mimeType) }
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.InsertDriveFile, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(file.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        text = "${formatSize(file.sizeBytes)} · ${formatter.format(Date(file.modifiedAtMs))} · 本地文件",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                val isApk = file.name.endsWith(".apk", true)
+                                IconButton(onClick = { shareDownloadUri(file.uriString, file.name, file.mimeType) }, modifier = Modifier.size(34.dp)) {
+                                    Icon(Icons.Default.Share, contentDescription = "分享", modifier = Modifier.size(16.dp))
+                                }
+                                TextButton(onClick = { openDownloadUri(file.uriString, file.name, file.mimeType) }) {
+                                    Text(if (isApk) "安装" else "打开")
+                                }
+                                IconButton(onClick = { deleteLocalTarget = file }) {
+                                    Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
                                 }
                             }
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("$statusText · ${item.url}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        if (statusText == "失败") {
-                            TextButton(onClick = { viewModel.retryDownload(item) }) {
-                                Text("重试")
+                    }
+
+                    items(filteredRecords, key = { it.systemDownloadId }) { item ->
+                        val statusText = statusMap[item.systemDownloadId]?.first ?: "已入队"
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+                                    val uri = dm?.getUriForDownloadedFile(item.systemDownloadId)
+                                    if (uri != null) {
+                                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                                            setDataAndType(uri, item.mimeType.ifBlank { "*/*" })
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        runCatching { context.startActivity(intent) }
+                                    }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.fileName, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("$statusText · ${item.url}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        }
-                        IconButton(onClick = { scope.launch { viewModel.runtime.downloadRepo.deleteRecord(item.systemDownloadId) } }) {
-                            Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
+                            if (statusText == "失败") {
+                                TextButton(onClick = { viewModel.retryDownload(item) }) {
+                                    Text("重试")
+                                }
+                            }
+                            IconButton(onClick = { scope.launch { viewModel.runtime.downloadRepo.deleteRecord(item.systemDownloadId) } }) {
+                                Icon(Icons.Default.Delete, contentDescription = stringResource(R.string.action_delete), modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    deleteTaskTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteTaskTarget = null },
+            title = { Text("删除下载任务") },
+            text = { Text("是否同时从手机存储删除「${target.fileName}」？") },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.runtime.multiThreadDownloader.removeTask(target.id, deleteLocalFile = true)
+                    refreshTick++
+                    deleteTaskTarget = null
+                    viewModel.showBanner("已删除记录与本地文件")
+                }) { Text("同时删除文件", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        viewModel.runtime.multiThreadDownloader.removeTask(target.id, deleteLocalFile = false)
+                        deleteTaskTarget = null
+                    }) { Text("仅删记录") }
+                    TextButton(onClick = { deleteTaskTarget = null }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            }
+        )
+    }
+
+    deleteLocalTarget?.let { file ->
+        ConfirmDialog(
+            title = "删除本地文件",
+            message = "确定删除「${file.name}」吗？此操作无法撤销。",
+            isDestructive = true,
+            onConfirm = {
+                val ok = viewModel.runtime.multiThreadDownloader.deleteFileByUri(file.uriString)
+                refreshTick++
+                deleteLocalTarget = null
+                viewModel.showBanner(if (ok) "已删除文件" else "删除失败（可能无权限或文件不存在）")
+            },
+            onDismiss = { deleteLocalTarget = null }
+        )
     }
 
     if (showNewDownloadDialog) {

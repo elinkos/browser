@@ -21,6 +21,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -30,6 +34,7 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
+@Serializable
 enum class DownloadTaskStatus(val labelZh: String) {
     PENDING("等待中"),
     RUNNING("下载中"),
@@ -38,6 +43,7 @@ enum class DownloadTaskStatus(val labelZh: String) {
     FAILED("失败")
 }
 
+@Serializable
 data class MultiThreadDownloadTask(
     val id: String = UUID.randomUUID().toString(),
     val url: String,
@@ -51,11 +57,21 @@ data class MultiThreadDownloadTask(
     val status: DownloadTaskStatus = DownloadTaskStatus.PENDING,
     val errorMessage: String? = null,
     val savedLocation: String = "",
-    val savedUri: String = ""
+    val savedUri: String = "",
+    val createdAt: Long = System.currentTimeMillis()
 ) {
     val progressPercent: Int
         get() = if (totalBytes > 0) ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
 }
+
+data class LocalDownloadFile(
+    val name: String,
+    val uriString: String,
+    val sizeBytes: Long,
+    val modifiedAtMs: Long,
+    val mimeType: String,
+    val displayPath: String
+)
 
 /**
  * Lightweight IDM/ADM-style multi-threaded resumable downloader.
@@ -69,6 +85,10 @@ class MultiThreadDownloader(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val persistLock = Any()
+    private val json = Json { ignoreUnknownKeys = true }
+    private val stateFile: File by lazy { File(context.filesDir, "mt_downloads_state.json") }
+    private var lastPersistAtMs: Long = 0L
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -81,6 +101,15 @@ class MultiThreadDownloader(private val context: Context) {
 
     private val partsDir: File by lazy {
         File(context.cacheDir, "mt_downloads").apply { mkdirs() }
+    }
+
+    init {
+        scope.launch {
+            val loaded = loadPersistedTasks()
+            if (loaded.isNotEmpty()) {
+                _tasks.value = loaded
+            }
+        }
     }
 
     fun parseDownloadUrl(rawInput: String): String {
@@ -113,6 +142,7 @@ class MultiThreadDownloader(private val context: Context) {
             status = DownloadTaskStatus.PENDING
         )
         _tasks.update { listOf(task) + it }
+        persistTasks(force = true)
         startTask(task.id)
         return task
     }
@@ -150,12 +180,146 @@ class MultiThreadDownloader(private val context: Context) {
                 it.copy(status = DownloadTaskStatus.PAUSED, speedBytesPerSec = 0L)
             } else it
         }
+        persistTasks(force = true)
     }
 
-    fun removeTask(taskId: String) {
+    fun removeTask(taskId: String, deleteLocalFile: Boolean = false) {
         jobs.remove(taskId)?.cancel()
+        val victim = _tasks.value.find { it.id == taskId }
+        if (deleteLocalFile && victim != null && victim.savedUri.isNotBlank()) {
+            deleteFileByUri(victim.savedUri)
+        }
         cleanupParts(taskId)
         _tasks.update { list -> list.filterNot { it.id == taskId } }
+        persistTasks(force = true)
+    }
+
+    fun deleteFileByUri(uriString: String): Boolean {
+        return runCatching {
+            if (uriString.startsWith("content://")) {
+                context.contentResolver.delete(Uri.parse(uriString), null, null) > 0
+            } else {
+                val f = File(uriString)
+                f.exists() && f.delete()
+            }
+        }.getOrDefault(false)
+    }
+
+    fun checkFileExists(uriString: String): Boolean {
+        if (uriString.isBlank()) return false
+        return runCatching {
+            if (uriString.startsWith("content://")) {
+                context.contentResolver.openAssetFileDescriptor(Uri.parse(uriString), "r")?.use { true } ?: false
+            } else {
+                File(uriString).exists()
+            }
+        }.getOrDefault(false)
+    }
+
+    suspend fun scanLocalDownloadedFiles(): List<LocalDownloadFile> = withContext(Dispatchers.IO) {
+        val result = mutableListOf<LocalDownloadFile>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val projection = arrayOf(
+                    MediaStore.Downloads._ID,
+                    MediaStore.Downloads.DISPLAY_NAME,
+                    MediaStore.Downloads.SIZE,
+                    MediaStore.Downloads.DATE_MODIFIED,
+                    MediaStore.Downloads.MIME_TYPE,
+                    MediaStore.Downloads.RELATIVE_PATH
+                )
+                val selection = "${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+                val args = arrayOf("${Environment.DIRECTORY_DOWNLOADS}/CSCI%")
+                val sort = "${MediaStore.Downloads.DATE_MODIFIED} DESC"
+                context.contentResolver.query(collection, projection, selection, args, sort)?.use { c ->
+                    val idIdx = c.getColumnIndex(MediaStore.Downloads._ID)
+                    val nameIdx = c.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(MediaStore.Downloads.SIZE)
+                    val modIdx = c.getColumnIndex(MediaStore.Downloads.DATE_MODIFIED)
+                    val mimeIdx = c.getColumnIndex(MediaStore.Downloads.MIME_TYPE)
+                    val relIdx = c.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
+                    while (c.moveToNext()) {
+                        val id = if (idIdx >= 0) c.getLong(idIdx) else continue
+                        val name = if (nameIdx >= 0) c.getString(nameIdx).orEmpty() else continue
+                        val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+                        val modSec = if (modIdx >= 0) c.getLong(modIdx) else 0L
+                        val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""
+                        val rel = if (relIdx >= 0) c.getString(relIdx).orEmpty() else "Downloads/CSCI/"
+                        val uri = android.content.ContentUris.withAppendedId(collection, id)
+                        result.add(
+                            LocalDownloadFile(
+                                name = name,
+                                uriString = uri.toString(),
+                                sizeBytes = size,
+                                modifiedAtMs = modSec * 1000L,
+                                mimeType = mime,
+                                displayPath = "$rel$name"
+                            )
+                        )
+                    }
+                }
+            }
+        } else {
+            val dir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "CSCI")
+            if (dir.exists()) {
+                dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() }?.forEach { f ->
+                    val mime = when {
+                        f.name.endsWith(".apk", true) -> "application/vnd.android.package-archive"
+                        f.name.endsWith(".png", true) -> "image/png"
+                        f.name.endsWith(".jpg", true) || f.name.endsWith(".jpeg", true) -> "image/jpeg"
+                        f.name.endsWith(".mht", true) -> "multipart/related"
+                        else -> "application/octet-stream"
+                    }
+                    result.add(
+                        LocalDownloadFile(
+                            name = f.name,
+                            uriString = f.absolutePath,
+                            sizeBytes = f.length(),
+                            modifiedAtMs = f.lastModified(),
+                            mimeType = mime,
+                            displayPath = f.absolutePath
+                        )
+                    )
+                }
+            }
+        }
+        result
+    }
+
+    private fun loadPersistedTasks(): List<MultiThreadDownloadTask> {
+        return runCatching {
+            if (!stateFile.exists()) return emptyList()
+            val raw = stateFile.readText(Charsets.UTF_8)
+            if (raw.isBlank()) return emptyList()
+            json.decodeFromString<List<MultiThreadDownloadTask>>(raw).map { task ->
+                // Convert interrupted active tasks into PAUSED so the user can resume cleanly after restart
+                if (task.status == DownloadTaskStatus.RUNNING || task.status == DownloadTaskStatus.PENDING) {
+                    task.copy(status = DownloadTaskStatus.PAUSED, speedBytesPerSec = 0L)
+                } else {
+                    task.copy(speedBytesPerSec = 0L)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun persistTasks(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPersistAtMs < 2000L) return
+        lastPersistAtMs = now
+        val snapshot = _tasks.value.take(200)
+        scope.launch {
+            synchronized(persistLock) {
+                runCatching {
+                    val tmp = File(stateFile.parentFile, "${stateFile.name}.tmp")
+                    tmp.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
+                    if (!tmp.renameTo(stateFile)) {
+                        tmp.copyTo(stateFile, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
+        }
     }
 
     private suspend fun executeTask(taskId: String) {
@@ -335,8 +499,16 @@ class MultiThreadDownloader(private val context: Context) {
     }
 
     private fun updateTask(taskId: String, transform: (MultiThreadDownloadTask) -> MultiThreadDownloadTask) {
+        var shouldForcePersist = false
         _tasks.update { list ->
-            list.map { if (it.id == taskId) transform(it) else it }
+            list.map {
+                if (it.id == taskId) {
+                    val updated = transform(it)
+                    if (updated.status != it.status) shouldForcePersist = true
+                    updated
+                } else it
+            }
         }
+        persistTasks(force = shouldForcePersist)
     }
 }
