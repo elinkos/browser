@@ -968,9 +968,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         val results = LinkedHashMap<Int, String>(translationCache[tab.id].orEmpty())
                         val succeededIds = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
                         var anyError: String? = null
-                        // Smaller parallel chunks deliver first translated paragraph in <1s!
-                        val chunkSize = if (providerId == "ai") 5 else 8
-                        val batches = segments.chunked(chunkSize)
+                        // Smart character-budget batching so one huge paragraph never stalls a batch
+                        val batches = InPageTranslator.packBatches(segments, providerId)
 
                         coroutineScope {
                             batches.map { batch ->

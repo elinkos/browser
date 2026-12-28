@@ -1,18 +1,23 @@
 package com.example.core.web
 
+import android.content.Context
 import com.example.common.AiProviderConfig
 import com.example.services.ai.AiChatClient
 import com.example.services.ai.AiChatMessage
 import com.example.services.ai.AiStreamEvent
 import com.example.ui.TranslationMode
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -20,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -44,24 +50,31 @@ data class TranslationBatchOutcome(
 )
 
 /**
- * High-speed, non-destructive Immersive-Translate-faithful DOM translator:
- * - Streaming AI translation renders each paragraph the instant its line arrives (<1s TTFT).
- * - Batched Bing/Google with automatic per-item fallback (NO 10-min false cooldown on delimiter drift).
- * - Auto-detects CJK/Cyrillic/Latin scripts for MyMemory instead of hardcoding `en|`.
- * - Tracks `data-csci-inflight` vs `data-csci-done` so failed paragraphs automatically retry!
- * - Non-destructive `<font class="csci-tr-target" translate="no">` preserves React/Vue fibers & CSS layout.
+ * Immersive-Translate-grade non-destructive translator:
+ * 1. Recursive open Shadow DOM traversal + live element registry (`window.__csciElMap`) + per-root scoped `<style>`.
+ * 2. Site-specific adapter rules (GitHub, Reddit, X/Twitter, Hacker News, YouTube, StackOverflow, Wikipedia) + generic fallback.
+ * 3. True `IntersectionObserver` viewport queue + `MutationObserver` dynamic SPA capture.
+ * 4. Character-budget smart batching + streaming AI line-by-line rendering + Bing/Google batching with per-item fallback.
+ * 5. Persistent on-disk translation cache (`csci_tr_cache.json`) for instant 0ms re-visits across app restarts.
  */
 object InPageTranslator {
 
     private val json = Json { ignoreUnknownKeys = true }
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(9, TimeUnit.SECONDS)
         .build()
 
     private val textCache = ConcurrentHashMap<String, String>()
+    private val cacheLock = Any()
+    @Volatile private var cacheFile: File? = null
+    @Volatile private var cacheLoaded: Boolean = false
+    @Volatile private var lastCachePersistMs: Long = 0L
+    private const val MAX_CACHE_ENTRIES = 3500
+
     private val failedEngineUntilMs = ConcurrentHashMap<String, Long>()
-    private const val COOLDOWN_MS = 45 * 1000L // Short 45s cooldown for real network/HTTP failures only
+    private const val COOLDOWN_MS = 45 * 1000L
     private const val BATCH_DELIM = "\n<###>\n"
     private val BATCH_DELIM_REGEX = Regex("""\s*<###>\s*""", RegexOption.IGNORE_CASE)
     private val AI_LINE_REGEX = Regex("""^(?:[-*•]\s*)?[\[【(]?(\d+)[\]】).:：]\s*(.+)$""")
@@ -72,6 +85,83 @@ object InPageTranslator {
     @Volatile private var bingKey: String = ""
     @Volatile private var bingToken: String = ""
     @Volatile private var bingSessionAtMs: Long = 0L
+
+    fun initDiskCache(context: Context) {
+        if (cacheLoaded) return
+        cacheFile = File(context.applicationContext.cacheDir, "csci_tr_cache.json")
+        cacheLoaded = true
+        ioScope.launch {
+            runCatching {
+                val f = cacheFile ?: return@launch
+                if (!f.exists()) return@launch
+                val raw = f.readText(Charsets.UTF_8)
+                if (raw.isBlank()) return@launch
+                val loaded = json.decodeFromString<Map<String, String>>(raw)
+                loaded.entries.take(MAX_CACHE_ENTRIES).forEach { (k, v) ->
+                    textCache.putIfAbsent(k, v)
+                }
+            }
+        }
+    }
+
+    private fun putCache(key: String, value: String) {
+        if (key.length > 1600 || value.isBlank()) return
+        textCache[key] = value
+        schedulePersistCache()
+    }
+
+    private fun schedulePersistCache(force: Boolean = false) {
+        val f = cacheFile ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastCachePersistMs < 4000L) return
+        lastCachePersistMs = now
+        ioScope.launch {
+            synchronized(cacheLock) {
+                runCatching {
+                    val entries = textCache.entries.toList()
+                    val snapshot = if (entries.size > MAX_CACHE_ENTRIES) {
+                        entries.takeLast(MAX_CACHE_ENTRIES).associate { it.key to it.value }
+                    } else {
+                        entries.associate { it.key to it.value }
+                    }
+                    val tmp = File(f.parentFile, "${f.name}.tmp")
+                    tmp.writeText(json.encodeToString(snapshot), Charsets.UTF_8)
+                    if (!tmp.renameTo(f)) {
+                        tmp.copyTo(f, overwrite = true)
+                        tmp.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Packs segments into batches bounded by BOTH max item count and max character count
+     * so one huge paragraph never stalls an entire batch.
+     */
+    fun packBatches(segments: List<TranslatableSegment>, providerId: String): List<List<TranslatableSegment>> {
+        val (maxItems, maxChars) = when (providerId) {
+            "ai" -> 6 to 1500
+            "mymemory" -> 4 to 550
+            "google" -> 12 to 2600
+            else -> 10 to 2400
+        }
+        val out = mutableListOf<List<TranslatableSegment>>()
+        var cur = mutableListOf<TranslatableSegment>()
+        var curChars = 0
+        for (seg in segments) {
+            val len = seg.text.length
+            if (cur.isNotEmpty() && (cur.size >= maxItems || curChars + len > maxChars)) {
+                out.add(cur)
+                cur = mutableListOf()
+                curChars = 0
+            }
+            cur.add(seg)
+            curChars += len
+        }
+        if (cur.isNotEmpty()) out.add(cur)
+        return out
+    }
 
     private fun isEngineCoolingDown(engine: String): Boolean {
         val until = failedEngineUntilMs[engine] ?: return false
@@ -101,20 +191,29 @@ object InPageTranslator {
         return """
         (function(){
           try {
-            var id = '__csci_tr_style__';
-            if (!document.getElementById(id)) {
+            window.__csciTrCss = [
+              'font.csci-tr-target{display:block;margin:0.28em 0 0.08em 0;padding:0.05em 0 0.05em 0.48em;border-left:2px solid rgba(15,118,110,0.68);color:inherit;opacity:0.92;font-size:0.95em;font-weight:400;line-height:1.55;word-break:break-word;white-space:normal;background:transparent;}',
+              'font.csci-tr-target.csci-tr-inline{display:inline;margin:0 0 0 0.28em;padding:0;border-left:none;opacity:0.92;}',
+              ':host(.csci-tr-replace) font.csci-tr-target, html.csci-tr-replace font.csci-tr-target{margin:0;padding:0;border-left:none;opacity:1;font-size:inherit;}'
+            ].join('\n');
+            window.__csciEnsureRootStyle = function(root){
+              if (!root || (root.getElementById && root.getElementById('__csci_tr_style__'))) return;
+              if (root.querySelector && root.querySelector('#__csci_tr_style__')) return;
               var s = document.createElement('style');
-              s.id = id;
-              s.textContent = [
-                'font.csci-tr-target{display:block;margin:0.28em 0 0.08em 0;padding:0.05em 0 0.05em 0.48em;border-left:2px solid rgba(15,118,110,0.68);color:inherit;opacity:0.92;font-size:0.95em;font-weight:400;line-height:1.55;word-break:break-word;white-space:normal;background:transparent;}',
-                'font.csci-tr-target.csci-tr-inline{display:inline;margin:0 0 0 0.28em;padding:0;border-left:none;opacity:0.92;}',
-                'html.csci-tr-replace font.csci-tr-target{margin:0;padding:0;border-left:none;opacity:1;font-size:inherit;}'
-              ].join('\n');
-              (document.head || document.documentElement).appendChild(s);
-            }
+              s.id = '__csci_tr_style__';
+              s.textContent = window.__csciTrCss;
+              var host = (root === document) ? (document.head || document.documentElement) : root;
+              if (host) host.appendChild(s);
+            };
+            window.__csciEnsureRootStyle(document);
             window.__csciTrMode = ${if (isReplace) "'replace'" else "'bilingual'"};
-            window.__csciApplyTextVisibility && window.__csciApplyTextVisibility($isReplace);
+            window.__csciStyledRoots = window.__csciStyledRoots || [];
             document.documentElement.classList.toggle('csci-tr-replace', $isReplace);
+            for (var r = 0; r < window.__csciStyledRoots.length; r++) {
+              var sr = window.__csciStyledRoots[r];
+              if (sr && sr.host) sr.host.classList.toggle('csci-tr-replace', $isReplace);
+            }
+            window.__csciApplyTextVisibility && window.__csciApplyTextVisibility($isReplace);
           } catch (e) {}
         })();
         """.trimIndent()
@@ -127,6 +226,10 @@ object InPageTranslator {
           try {
             window.__csciTrMode = ${if (isReplace) "'replace'" else "'bilingual'"};
             document.documentElement.classList.toggle('csci-tr-replace', $isReplace);
+            var roots = window.__csciStyledRoots || [];
+            for (var r = 0; r < roots.length; r++) {
+              if (roots[r] && roots[r].host) roots[r].host.classList.toggle('csci-tr-replace', $isReplace);
+            }
             if (window.__csciApplyTextVisibility) window.__csciApplyTextVisibility($isReplace);
           } catch (e) {}
         })();
@@ -138,6 +241,9 @@ object InPageTranslator {
           try {
             window.__csciAutoTrOn = true;
             if (!window.__csciTextBackups) window.__csciTextBackups = [];
+            if (!window.__csciElMap) window.__csciElMap = {};
+            if (!window.__csciVisibleQueue) window.__csciVisibleQueue = [];
+            if (!window.__csciObservedSet) window.__csciObservedSet = new WeakSet();
             if (!window.__csciApplyTextVisibility) {
               window.__csciApplyTextVisibility = function(hideOrig) {
                 var list = window.__csciTextBackups || [];
@@ -152,18 +258,39 @@ object InPageTranslator {
             if (window.__csciAutoTrHooked) return;
             window.__csciAutoTrHooked = true;
             var timer = null;
-            function ping() {
+            window.__csciPingTranslate = function(delayMs) {
               if (!window.__csciAutoTrOn) return;
               if (timer) clearTimeout(timer);
               timer = setTimeout(function(){
                 if (window.__csciAutoTrOn && window.CsciTranslateBridge) {
                   window.CsciTranslateBridge.requestMore();
                 }
-              }, 260);
+              }, delayMs || 220);
+            };
+            if (window.IntersectionObserver) {
+              window.__csciIo = new IntersectionObserver(function(entries){
+                if (!window.__csciAutoTrOn) return;
+                var added = false;
+                for (var i = 0; i < entries.length; i++) {
+                  var ent = entries[i];
+                  if (!ent.isIntersecting) continue;
+                  var el = ent.target;
+                  if (el.getAttribute('data-csci-done') === '1' || el.getAttribute('data-csci-inflight') === '1') {
+                    window.__csciIo.unobserve(el);
+                    continue;
+                  }
+                  var tid = el.getAttribute('data-csci-tid');
+                  if (tid && window.__csciVisibleQueue.indexOf(tid) < 0) {
+                    window.__csciVisibleQueue.push(tid);
+                    added = true;
+                  }
+                  window.__csciIo.unobserve(el);
+                }
+                if (added) window.__csciPingTranslate(120);
+              }, { rootMargin: '320px 0px 380px 0px', threshold: 0.01 });
             }
-            window.addEventListener('scroll', ping, { passive: true });
-            window.addEventListener('resize', ping, { passive: true });
-            // Detect SPA content loads (GitHub/Reddit/X/Next.js)
+            window.addEventListener('scroll', function(){ window.__csciPingTranslate(260); }, { passive: true });
+            window.addEventListener('resize', function(){ window.__csciPingTranslate(260); }, { passive: true });
             var mutTimer = null;
             if (window.MutationObserver && document.body) {
               window.__csciTrObs = new MutationObserver(function(muts){
@@ -173,7 +300,7 @@ object InPageTranslator {
                   if (t && t.closest && t.closest('.csci-tr-target')) continue;
                   if (muts[i].addedNodes && muts[i].addedNodes.length > 0) {
                     if (mutTimer) clearTimeout(mutTimer);
-                    mutTimer = setTimeout(ping, 650);
+                    mutTimer = setTimeout(function(){ window.__csciPingTranslate(180); }, 550);
                     break;
                   }
                 }
@@ -185,23 +312,58 @@ object InPageTranslator {
     """.trimIndent()
 
     /**
-     * Expanded non-destructive extractor covering paragraphs, headings, lists, tables,
-     * cards, HN titles, Reddit posts/comments, GitHub README/issues, tweets, YouTube descriptions.
-     * Stamps `data-csci-inflight="1"` (NOT `done`), so failed/dropped items automatically retry!
+     * Deep extractor with:
+     * - Site-specific rules (GitHub, Reddit, X/Twitter, Hacker News, YouTube, StackOverflow, Wikipedia)
+     * - Recursive open Shadow DOM traversal
+     * - IntersectionObserver viewport-first queueing
+     * - Live element map (`window.__csciElMap[tid]`) so Shadow DOM nodes are always reachable!
      */
-    fun buildExtractSegmentsJs(maxBatch: Int = 20): String {
+    fun buildExtractSegmentsJs(maxBatch: Int = 22): String {
         val targetIsZh = targetLanguageCode("google").startsWith("zh")
         return """
         (function(){
           try {
             window.__csciNextTid = window.__csciNextTid || 1;
             window.__csciMeta = window.__csciMeta || {};
-            var blockSel = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dd,dt,td,th,summary,caption';
+            window.__csciElMap = window.__csciElMap || {};
+            window.__csciVisibleQueue = window.__csciVisibleQueue || [];
+            window.__csciObservedSet = window.__csciObservedSet || new WeakSet();
+            window.__csciStyledRoots = window.__csciStyledRoots || [];
+
+            var host = (location.hostname || '').toLowerCase();
+            var siteRules = [
+              { match: /(^|\.)github\.com$/, sel: '.markdown-body p,.markdown-body li,.markdown-body h1,.markdown-body h2,.markdown-body h3,.markdown-body h4,.markdown-body td,.comment-body p,.comment-body li,.js-issue-title,[data-testid="issue-title"],.f4.my-3', skip: '.blob-code,.highlight,.react-code-text,.commit-tease,.file-navigation,.js-repo-nav,.UnderlineNav,.js-file-line' },
+              { match: /(^|\.)reddit\.com$/, sel: 'h1,h2,h3,[slot="title"],[slot="text-body"] p,[slot="comment"] p,shreddit-comment p,.md p,.RichTextJSON-root p', skip: 'faceplate-timeago,.author-name-meta,[data-testid="comment_author_link"]' },
+              { match: /(^|\.)(x|twitter)\.com$/, sel: '[data-testid="tweetText"],[data-testid="UserDescription"],[data-testid="card.layoutLarge.detail"] span', skip: '[data-testid="User-Name"],time' },
+              { match: /news\.ycombinator\.com$/, sel: '.titleline > a,.commtext,.toptext', skip: '.sitebit,.subline,.pagetop,.hnuser' },
+              { match: /(^|\.)youtube\.com$/, sel: '#video-title,yt-formatted-string#content-text,#description-inline-expander yt-attributed-string,h1.ytd-watch-metadata yt-formatted-string', skip: '#channel-name,#metadata-line' },
+              { match: /(^|\.)(stackoverflow|stackexchange)\.com$/, sel: '.s-prose p,.s-prose li,.s-prose h1,.s-prose h2,.s-prose h3,.s-prose h4,.question-hyperlink,.comment-copy', skip: '.s-code-block,.post-tag,.user-details' },
+              { match: /(^|\.)wikipedia\.org$/, sel: '#mw-content-text .mw-parser-output > p,#mw-content-text li,#mw-content-text h2,#mw-content-text h3,.mw-page-title-main', skip: '.mw-editsection,.reference,.navbox,.reflist,.thumbcaption .magnify' }
+            ];
+            var activeRule = null;
+            for (var rIdx = 0; rIdx < siteRules.length; rIdx++) {
+              if (siteRules[rIdx].match.test(host)) { activeRule = siteRules[rIdx]; break; }
+            }
+
+            var baseSkip = 'script,style,noscript,code,pre,textarea,input,select,svg,button,nav,header,footer,[role="navigation"],[role="menu"],[role="tablist"],[role="toolbar"],[contenteditable="true"],.csci-tr-target';
+            var skipClosest = activeRule ? (baseSkip + ',' + activeRule.skip) : baseSkip;
+            var blockSel = activeRule ? (activeRule.sel + ',p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dd,dt,td,th,summary,caption') : 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dd,dt,td,th,summary,caption';
             var leafSel = 'article div,main div,section div,.markdown-body div,[data-testid="tweetText"],yt-formatted-string,div.title,span.titleline,.commtext,.comment,a.title';
-            var skipClosest = 'script,style,noscript,code,pre,textarea,input,select,svg,button,nav,header,footer,[role="navigation"],[role="menu"],[role="tablist"],[role="toolbar"],[contenteditable="true"],.csci-tr-target';
-            var picked = new Set();
-            var candidates = [];
-            var vh = window.innerHeight || 800;
+
+            // Collect document + all reachable open Shadow DOM roots (max depth 5)
+            var roots = [document];
+            function collectShadowRoots(root, depth) {
+              if (!root || depth > 5 || roots.length > 80) return;
+              var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
+              for (var i = 0; i < all.length && roots.length <= 80; i++) {
+                var sr = all[i].shadowRoot;
+                if (sr) {
+                  roots.push(sr);
+                  collectShadowRoots(sr, depth + 1);
+                }
+              }
+            }
+            collectShadowRoots(document, 0);
 
             function getOwnText(el) {
               var parts = [];
@@ -225,54 +387,73 @@ object InPageTranslator {
               return !!el.querySelector('p,h1,h2,h3,h4,h5,h6,blockquote,ul,ol,table,pre,article,section,div');
             }
 
-            function consider(el, isLeaf) {
+            var picked = new Set();
+            var candidates = [];
+            var vh = window.innerHeight || 800;
+
+            function consider(el, root, isLeaf) {
               if (!el || picked.has(el)) return;
               if (el.getAttribute('data-csci-done') === '1' || el.getAttribute('data-csci-inflight') === '1') return;
-              if (el.closest(skipClosest)) return;
-              if (el.getAttribute('translate') === 'no' || el.classList.contains('notranslate')) return;
+              if (el.closest && el.closest(skipClosest)) return;
+              if (el.getAttribute('translate') === 'no' || (el.classList && el.classList.contains('notranslate'))) return;
 
-              if (isLeaf) {
+              var isSiteDirect = activeRule && el.matches && el.matches(activeRule.sel);
+              if (isLeaf && !isSiteDirect) {
                 if (el.children.length > 3) return;
                 if (el.querySelector('p,h1,h2,h3,h4,h5,h6,ul,ol,table,div,article,section,img,svg,video,button,input')) return;
               } else if (el.tagName === 'LI') {
-                // Allow LI even when it contains nested UL/OL (uses own text before nested list)
                 if (el.querySelector('p,blockquote,table,pre,div')) return;
-              } else {
-                if (hasBlockChild(el)) return;
+              } else if (!isSiteDirect && hasBlockChild(el)) {
+                return;
               }
 
               var cs = window.getComputedStyle(el);
               if (cs.display === 'none' || cs.visibility === 'hidden') return;
-              if (cs.display === 'grid') return;
-              if ((cs.display === 'flex' || cs.display === 'inline-flex') && isLeaf && el.children.length > 1) return;
+              if (!isSiteDirect && cs.display === 'grid') return;
+              if (!isSiteDirect && (cs.display === 'flex' || cs.display === 'inline-flex') && isLeaf && el.children.length > 1) return;
 
-              var raw = isLeaf ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : getOwnText(el);
+              var raw = (isLeaf || isSiteDirect) ? (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim() : getOwnText(el);
               if (raw.length < 3 || raw.length > 1400) return;
               if (/^[\d\s.,:%+\-/$€¥£@#()\[\]/|~_*]+$/.test(raw)) return;
               if (/^https?:\/\/\S+$/i.test(raw)) return;
 
               var rect = el.getBoundingClientRect();
-              if (rect.width < 24 || rect.height < 10) return;
+              if (rect.width < 20 || rect.height < 10) return;
               if ($targetIsZh) {
                 var zhCount = (raw.match(/[\u4e00-\u9fff]/g) || []).length;
                 if (zhCount > 0 && zhCount / raw.length > 0.45) return;
               }
-              var inView = rect.bottom >= -150 && rect.top <= vh + 500;
-              var dist = inView ? Math.abs(rect.top) : Math.abs(rect.top) + 10000;
+
+              var tid = el.getAttribute('data-csci-tid');
+              if (!tid) {
+                tid = String(window.__csciNextTid++);
+                el.setAttribute('data-csci-tid', tid);
+                window.__csciElMap[tid] = el;
+                window.__csciMeta[tid] = {
+                  inline: (cs.display === 'inline' || cs.display === 'inline-block' || el.tagName === 'SPAN' || el.tagName === 'A'),
+                  root: root
+                };
+              }
+              if (window.__csciIo && !window.__csciObservedSet.has(el)) {
+                window.__csciObservedSet.add(el);
+                window.__csciIo.observe(el);
+              }
+              var inView = rect.bottom >= -200 && rect.top <= vh + 500;
+              var qBonus = (window.__csciVisibleQueue.indexOf(tid) >= 0) ? -50000 : 0;
+              var dist = qBonus + (inView ? Math.abs(rect.top) : Math.abs(rect.top) + 10000);
               picked.add(el);
-              candidates.push({
-                el: el,
-                txt: raw,
-                dist: dist,
-                inline: (cs.display === 'inline' || cs.display === 'inline-block' || el.tagName === 'SPAN' || el.tagName === 'A')
-              });
+              candidates.push({ el: el, tid: tid, txt: raw, dist: dist });
             }
 
-            var blocks = document.querySelectorAll(blockSel);
-            for (var i = 0; i < blocks.length; i++) consider(blocks[i], false);
-            var leaves = document.querySelectorAll(leafSel);
-            for (var k = 0; k < leaves.length && candidates.length < 360; k++) {
-              if (!leaves[k].closest(blockSel)) consider(leaves[k], true);
+            for (var ri = 0; ri < roots.length; ri++) {
+              var rt = roots[ri];
+              if (!rt.querySelectorAll) continue;
+              var blocks = rt.querySelectorAll(blockSel);
+              for (var i = 0; i < blocks.length && candidates.length < 400; i++) consider(blocks[i], rt, false);
+              var leaves = rt.querySelectorAll(leafSel);
+              for (var k = 0; k < leaves.length && candidates.length < 420; k++) {
+                if (!leaves[k].closest || !leaves[k].closest(blockSel)) consider(leaves[k], rt, true);
+              }
             }
 
             candidates.sort(function(a, b){ return a.dist - b.dist; });
@@ -280,14 +461,10 @@ object InPageTranslator {
             var out = [];
             for (var j = 0; j < take.length; j++) {
               var c = take[j];
-              var tid = c.el.getAttribute('data-csci-tid');
-              if (!tid) {
-                tid = String(window.__csciNextTid++);
-                c.el.setAttribute('data-csci-tid', tid);
-                window.__csciMeta[tid] = { inline: c.inline };
-              }
               c.el.setAttribute('data-csci-inflight', '1');
-              out.push({ id: Number(tid), text: c.txt });
+              var qi = window.__csciVisibleQueue.indexOf(c.tid);
+              if (qi >= 0) window.__csciVisibleQueue.splice(qi, 1);
+              out.push({ id: Number(c.tid), text: c.txt });
             }
             return JSON.stringify({ segments: out, remaining: Math.max(0, candidates.length - take.length) });
           } catch (e) {
@@ -298,8 +475,7 @@ object InPageTranslator {
     }
 
     /**
-     * Releases `data-csci-inflight` on segments whose translation failed or got dropped,
-     * so scrolling or retry translates them instead of permanently skipping them!
+     * Releases `data-csci-inflight` using `window.__csciElMap` so even Shadow DOM elements retry!
      */
     fun buildReleaseInflightJs(ids: Collection<Int>): String {
         if (ids.isEmpty()) return ""
@@ -309,7 +485,7 @@ object InPageTranslator {
           try {
             var ids = [$joined];
             for (var i = 0; i < ids.length; i++) {
-              var el = document.querySelector('[data-csci-tid="' + ids[i] + '"]');
+              var el = (window.__csciElMap && window.__csciElMap[ids[i]]) || document.querySelector('[data-csci-tid="' + ids[i] + '"]');
               if (el && el.getAttribute('data-csci-done') !== '1') {
                 el.removeAttribute('data-csci-inflight');
               }
@@ -320,8 +496,7 @@ object InPageTranslator {
     }
 
     /**
-     * NON-DESTRUCTIVE injection: leaves EVERY original DOM node untouched in place!
-     * Appends a single `<font class="csci-tr-target" translate="no">` node and marks `data-csci-done="1"`.
+     * NON-DESTRUCTIVE injection working across BOTH light DOM and nested open Shadow DOM!
      */
     fun buildApplyBatchJs(translations: Map<Int, String>): String {
         if (translations.isEmpty()) return ""
@@ -354,15 +529,23 @@ object InPageTranslator {
               }
             }
             Object.keys(m).forEach(function(tid){
-              var el = document.querySelector('[data-csci-tid="' + tid + '"]');
+              var meta = window.__csciMeta && window.__csciMeta[tid];
+              var el = (window.__csciElMap && window.__csciElMap[tid]) || document.querySelector('[data-csci-tid="' + tid + '"]');
               if (!el) return;
+              if (meta && meta.root && meta.root !== document && window.__csciEnsureRootStyle) {
+                window.__csciEnsureRootStyle(meta.root);
+                if (window.__csciStyledRoots && window.__csciStyledRoots.indexOf(meta.root) < 0) {
+                  window.__csciStyledRoots.push(meta.root);
+                  if (meta.root.host) meta.root.host.classList.toggle('csci-tr-replace', hideOrig);
+                }
+              }
               el.removeAttribute('data-csci-inflight');
               el.setAttribute('data-csci-done', '1');
               var existing = el.querySelector(':scope > font.csci-tr-target');
               if (existing) { existing.textContent = m[tid]; return; }
               backupTextNodes(el);
               var target = document.createElement('font');
-              var isInline = window.__csciMeta && window.__csciMeta[tid] && window.__csciMeta[tid].inline;
+              var isInline = meta && meta.inline;
               target.className = isInline ? 'csci-tr-target csci-tr-inline' : 'csci-tr-target';
               target.setAttribute('translate', 'no');
               target.textContent = m[tid];
@@ -384,7 +567,15 @@ object InPageTranslator {
           try {
             window.__csciAutoTrOn = false;
             window.__csciTrMode = 'bilingual';
+            window.__csciVisibleQueue = [];
+            if (window.__csciIo) { try { window.__csciIo.disconnect(); } catch(_){} }
+            if (window.__csciTrObs) { try { window.__csciTrObs.disconnect(); } catch(_){} }
+            window.__csciAutoTrHooked = false;
             document.documentElement.classList.remove('csci-tr-replace');
+            var roots = window.__csciStyledRoots || [];
+            for (var r = 0; r < roots.length; r++) {
+              if (roots[r] && roots[r].host) roots[r].host.classList.remove('csci-tr-replace');
+            }
             if (window.__csciTextBackups) {
               for (var i = 0; i < window.__csciTextBackups.length; i++) {
                 var item = window.__csciTextBackups[i];
@@ -394,6 +585,15 @@ object InPageTranslator {
                 }
               }
               window.__csciTextBackups = [];
+            }
+            if (window.__csciElMap) {
+              Object.keys(window.__csciElMap).forEach(function(tid){
+                var el = window.__csciElMap[tid];
+                if (!el) return;
+                el.querySelectorAll(':scope > font.csci-tr-target').forEach(function(n){ n.remove(); });
+                el.removeAttribute('data-csci-done');
+                el.removeAttribute('data-csci-inflight');
+              });
             }
             document.querySelectorAll('font.csci-tr-target').forEach(function(n){ n.remove(); });
             document.querySelectorAll('[data-csci-done]').forEach(function(n){ n.removeAttribute('data-csci-done'); });
@@ -410,9 +610,6 @@ object InPageTranslator {
         }.getOrDefault(ExtractionResult())
     }
 
-    /**
-     * Streams translations out progressively via `onSegmentReady` so AI & web feel instant!
-     */
     suspend fun translateBatchStreaming(
         providerId: String,
         segments: List<TranslatableSegment>,
@@ -430,7 +627,7 @@ object InPageTranslator {
             val hit = textCache["$providerId:$target:${seg.text}"]
             if (hit != null) {
                 cached[seg.id] = hit
-                onSegmentReady(seg.id, hit, engineDisplayLabel(providerId))
+                onSegmentReady(seg.id, hit, "${engineDisplayLabel(providerId)} 缓存")
             } else {
                 missing.add(seg)
             }
@@ -451,7 +648,7 @@ object InPageTranslator {
                 targetLang = targetLanguageCode("google"),
                 onLineReady = { id, tr ->
                     val orig = missing.find { it.id == id }?.text
-                    if (orig != null) textCache["$providerId:$target:$orig"] = tr
+                    if (orig != null) putCache("$providerId:$target:$orig", tr)
                     onSegmentReady(id, tr, label)
                 }
             )
@@ -485,7 +682,7 @@ object InPageTranslator {
                 lastLabel = engineDisplayLabel(engine)
                 for ((id, tr) in map) {
                     val orig = remaining.find { it.id == id }?.text
-                    if (orig != null) textCache["$providerId:$target:$orig"] = tr
+                    if (orig != null) putCache("$providerId:$target:$orig", tr)
                     accumulated[id] = tr
                     onSegmentReady(id, tr, lastLabel)
                 }
@@ -494,7 +691,6 @@ object InPageTranslator {
                     return Result.success(TranslationBatchOutcome(accumulated, lastLabel))
                 }
             } else {
-                // Only cool down on real network/HTTP failure
                 val errMsg = res.exceptionOrNull()?.message.orEmpty()
                 if (errMsg.isNotBlank() && !errMsg.contains("分段")) {
                     markEngineFailed(engine)
@@ -512,7 +708,7 @@ object InPageTranslator {
                 targetLang = targetLanguageCode("google"),
                 onLineReady = { id, tr ->
                     val orig = remaining.find { it.id == id }?.text
-                    if (orig != null) textCache["$providerId:$target:$orig"] = tr
+                    if (orig != null) putCache("$providerId:$target:$orig", tr)
                     onSegmentReady(id, tr, aiLabel)
                 }
             )
@@ -558,7 +754,6 @@ object InPageTranslator {
                     }
                 }
             }
-            // Fallback: translate each segment in parallel over the warm HTTP/2 session (NO cooldown ban!)
             val sem = Semaphore(4)
             val pairs = coroutineScope {
                 segments.map { seg ->
@@ -652,7 +847,6 @@ object InPageTranslator {
     ): Result<Map<Int, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val result = LinkedHashMap<Int, String>()
-            // 1 HTTP round-trip for the entire batch first!
             if (segments.size > 1) {
                 val joined = segments.joinToString(BATCH_DELIM) { it.text }
                 if (joined.length <= 3600) {
@@ -748,9 +942,6 @@ object InPageTranslator {
         }
     }
 
-    /**
-     * Streams AI output line-by-line so paragraphs appear progressively in <1 second!
-     */
     suspend fun translateBatchWithAiStreaming(
         aiClient: AiChatClient,
         provider: AiProviderConfig,
@@ -810,7 +1001,6 @@ object InPageTranslator {
         }
 
         if (result.isEmpty()) {
-            // Fallback to non-streaming completeOnce for providers that don't support SSE cleanly
             val once = aiClient.completeOnce(provider, sys, numbered, temperature = 0.1)
             once.onSuccess { raw ->
                 raw.lines().forEach { processLine(it) }
