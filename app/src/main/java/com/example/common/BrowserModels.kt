@@ -172,6 +172,7 @@ data class SyncConfig(
     val webdavUrl: String = "",
     val webdavUsername: String = "",
     val encryptedWebdavPassword: String = "",
+    val webdavFormat: String = "json", // "json" (CSCI V2) or "xbel" (Floccus compatible)
     val personalServerUrl: String = "",
     val encryptedBearerToken: String = "",
     val deviceId: String = "",

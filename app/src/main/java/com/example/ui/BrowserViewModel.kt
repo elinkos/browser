@@ -102,6 +102,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val bookmarks = runtime.bookmarkRepo.activeBookmarks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val bookmarkTags = runtime.bookmarkTagsRepo.tagsMap
+
     val readingList = runtime.readingListRepo.items
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -1400,17 +1402,77 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun aiTagUntaggedBookmarks() {
+        val all = bookmarks.value.filter { !it.isFolder }
+        val tagsNow = bookmarkTags.value
+        val targets = all.filter { tagsNow[it.id].isNullOrEmpty() }.take(30)
+        if (targets.isEmpty()) {
+            showBanner("所有书签都已有标签")
+            return
+        }
+        if (!aiSettings.value.isConfigured) {
+            showBanner("请先在设置中启用并配置 AI")
+            return
+        }
+        viewModelScope.launch {
+            val pool = runtime.bookmarkTagsRepo.getAllUniqueTags().take(40)
+            val poolHint = if (pool.isNotEmpty()) {
+                "优先复用已有标签：${pool.joinToString("、")}；确无合适标签再新建简洁中文标签。"
+            } else {
+                "请生成简洁通用的中文分类标签（2-4字）。"
+            }
+            val sys = "为每条书签分配 1-3 个标签。$poolHint 严格按行输出 `书签ID=标签1,标签2`，禁止其他解释。"
+            val prompt = targets.joinToString("\n") { "${it.id} | ${it.title} | ${it.url}" }
+            val res = runtime.aiClient.completeOnce(aiSettings.value.activeProvider, sys, prompt, temperature = 0.2)
+            res.onSuccess { out ->
+                var tagged = 0
+                out.lines().forEach { line ->
+                    val parts = line.split("=", limit = 2)
+                    if (parts.size == 2) {
+                        val bmId = parts[0].trim()
+                        val tags = parts[1].split(",", "，", "、", ";")
+                            .map { it.trim().removePrefix("#") }
+                            .filter { it.isNotEmpty() && it.length <= 12 }
+                            .distinct()
+                            .take(3)
+                        if (tags.isNotEmpty() && targets.any { it.id == bmId }) {
+                            runtime.bookmarkTagsRepo.setTags(bmId, tags)
+                            tagged++
+                        }
+                    }
+                }
+                if (tagged > 0) markSyncPendingIfEnabled()
+                showBanner("AI 已为 $tagged 条书签打好标签")
+            }.onFailure {
+                showBanner("AI 打标签失败：${it.message}")
+            }
+        }
+    }
+
     fun importBookmarksFromUri(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
-            val html = runCatching {
+            val raw = runCatching {
                 getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
             }.getOrNull().orEmpty()
             val existingUrls = runtime.bookmarkRepo.getAllActive().map { it.url }.toSet()
-            val parsed = NetscapeBookmarksCodec.decode(html, existingUrls)
-            runtime.bookmarkRepo.importBookmarks(parsed)
-            withContext(Dispatchers.Main) {
-                if (parsed.isNotEmpty()) markSyncPendingIfEnabled()
-                showBanner("已导入 ${parsed.size} 条新书签")
+            val isXbel = raw.contains("<xbel", ignoreCase = true) ||
+                uri.toString().endsWith(".xbel", ignoreCase = true)
+            if (isXbel) {
+                val decoded = com.example.common.XbelBookmarksCodec.decode(raw, existingUrls)
+                runtime.bookmarkRepo.importBookmarks(decoded.bookmarks)
+                runtime.bookmarkTagsRepo.mergeTags(decoded.tagsById)
+                val count = decoded.bookmarks.count { !it.isFolder }
+                withContext(Dispatchers.Main) {
+                    if (count > 0) markSyncPendingIfEnabled()
+                    showBanner("已从 XBEL 导入 $count 条新书签")
+                }
+            } else {
+                val parsed = NetscapeBookmarksCodec.decode(raw, existingUrls)
+                runtime.bookmarkRepo.importBookmarks(parsed)
+                withContext(Dispatchers.Main) {
+                    if (parsed.isNotEmpty()) markSyncPendingIfEnabled()
+                    showBanner("已导入 ${parsed.size} 条新书签")
+                }
             }
         }
     }
@@ -1425,7 +1487,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 true
             }.getOrDefault(false)
             withContext(Dispatchers.Main) {
-                showBanner(if (ok) "书签导出成功" else "导出失败")
+                showBanner(if (ok) "书签导出成功 (HTML)" else "导出失败")
+            }
+        }
+    }
+
+    fun exportBookmarksXbelToUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val xml = com.example.common.XbelBookmarksCodec.encode(
+                runtime.bookmarkRepo.getAllActive(),
+                runtime.bookmarkTagsRepo.tagsMap.value
+            )
+            val ok = runCatching {
+                getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(xml.toByteArray(Charsets.UTF_8))
+                }
+                true
+            }.getOrDefault(false)
+            withContext(Dispatchers.Main) {
+                showBanner(if (ok) "XBEL 导出成功（兼容 Floccus）" else "导出失败")
             }
         }
     }

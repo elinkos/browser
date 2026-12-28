@@ -48,6 +48,7 @@ class BrowserAppRuntime(context: Context) {
     val adBlockRepo = AdBlockRepository(appContext)
     val syncConfigRepo = SyncConfigRepository(appContext)
     val passwordVaultRepo = PasswordVaultRepository(appContext)
+    val bookmarkTagsRepo = com.example.data.repository.BookmarkTagsRepository(appContext)
 
     val bookmarkRepo = BookmarkRepository(database.bookmarkDao(), database.bookmarkArchiveDao())
     val historyRepo = HistoryRepository(database.historyDao(), database.searchHistoryDao())
@@ -67,7 +68,7 @@ class BrowserAppRuntime(context: Context) {
 
     val aiClient = AiChatClient()
     val multiThreadDownloader = MultiThreadDownloader(appContext)
-    val syncCoordinator = SyncCoordinator(syncConfigRepo, bookmarkRepo, historyRepo)
+    val syncCoordinator = SyncCoordinator(syncConfigRepo, bookmarkRepo, historyRepo, bookmarkTagsRepo)
 
     @Volatile
     var currentActiveTabId: String? = null

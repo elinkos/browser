@@ -497,7 +497,7 @@ class WebRuntimeRegistry(
             if (space != null && space.id != SpaceData.DEFAULT_SPACE_ID && space.seedHex.isNotBlank()) {
                 WebViewCompat.addDocumentStartJavaScript(
                     webView,
-                    SpaceFingerprint.buildFingerprintScript(space.seedHex, space.blockWebRtc),
+                    SpaceFingerprint.buildFingerprintScript(space.seedHex, space.blockWebRtc, defaultUserAgent),
                     setOf("*")
                 )
             }

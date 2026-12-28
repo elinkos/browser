@@ -5,9 +5,11 @@ import com.example.common.LocalSecretCipher
 import com.example.common.SyncConfig
 import com.example.common.SyncProviderType
 import com.example.data.repository.BookmarkRepository
+import com.example.data.repository.BookmarkTagsRepository
 import com.example.data.repository.HistoryRepository
 import com.example.data.repository.SyncConfigRepository
 import com.example.data.room.BookmarkEntity
+import com.example.common.XbelBookmarksCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -70,7 +72,8 @@ data class PairingExchangeResp(
 class SyncCoordinator(
     private val syncConfigRepo: SyncConfigRepository,
     private val bookmarkRepo: BookmarkRepository,
-    private val historyRepo: HistoryRepository
+    private val historyRepo: HistoryRepository,
+    private val bookmarkTagsRepo: BookmarkTagsRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val client = OkHttpClient.Builder()
@@ -139,7 +142,10 @@ class SyncCoordinator(
     suspend fun syncNow(config: SyncConfig, deviceId: String): Result<String> = withContext(Dispatchers.IO) {
         when (config.providerType) {
             SyncProviderType.NONE -> Result.failure(IllegalStateException("未选择同步服务"))
-            SyncProviderType.WEBDAV -> syncWebDavBookmarks(config, deviceId)
+            SyncProviderType.WEBDAV -> {
+                if (config.webdavFormat == "xbel") syncWebDavXbel(config)
+                else syncWebDavBookmarks(config, deviceId)
+            }
             SyncProviderType.PERSONAL_SERVER -> syncPersonalServer(config, deviceId)
         }
     }
@@ -221,6 +227,61 @@ class SyncCoordinator(
             )
         }
         "WebDAV 同步完成 (${merged.count { it.deletedAt == null }} 条书签)"
+    }
+
+    /**
+     * Floccus-compatible WebDAV XBEL sync (`bookmarks.xbel`).
+     * Allows direct two-way bookmark sync with Chrome / Edge / Firefox via Floccus!
+     */
+    private suspend fun syncWebDavXbel(config: SyncConfig): Result<String> = runCatching {
+        val baseUrl = config.webdavUrl.trimEnd('/')
+        if (baseUrl.isBlank()) error("WebDAV 地址未配置")
+        val password = LocalSecretCipher.decrypt(config.encryptedWebdavPassword)
+        val auth = if (config.webdavUsername.isNotBlank()) Credentials.basic(config.webdavUsername, password) else null
+
+        val xbelUrl = "$baseUrl/bookmarks.xbel"
+        var remoteXml = ""
+        val getReq = Request.Builder().url(xbelUrl).get()
+            .apply { if (auth != null) header("Authorization", auth) }
+            .build()
+        client.newCall(getReq).execute().use { resp ->
+            if (resp.isSuccessful) {
+                remoteXml = resp.body?.string().orEmpty()
+            }
+        }
+
+        val localActive = bookmarkRepo.getAllActive()
+        val localUrls = localActive.filter { !it.isFolder }.map { it.url.trim().lowercase() }.toSet()
+        val decodedRemote = if (remoteXml.isNotBlank()) {
+            XbelBookmarksCodec.decode(remoteXml, existingUrls = localUrls)
+        } else {
+            XbelBookmarksCodec.DecodedXbel(emptyList(), emptyMap())
+        }
+        if (decodedRemote.bookmarks.isNotEmpty()) {
+            bookmarkRepo.replaceAllFromSync(decodedRemote.bookmarks)
+        }
+        if (decodedRemote.tagsById.isNotEmpty()) {
+            bookmarkTagsRepo.mergeTags(decodedRemote.tagsById)
+        }
+
+        val mergedAll = bookmarkRepo.getAllActive()
+        val outXml = XbelBookmarksCodec.encode(mergedAll, bookmarkTagsRepo.tagsMap.value)
+        val putReq = Request.Builder()
+            .url(xbelUrl)
+            .put(outXml.toRequestBody("application/xml; charset=utf-8".toMediaType()))
+            .apply { if (auth != null) header("Authorization", auth) }
+            .build()
+        client.newCall(putReq).execute().use { resp ->
+            if (!resp.isSuccessful) error("WebDAV XBEL 写入失败: HTTP ${resp.code}")
+        }
+
+        syncConfigRepo.update {
+            it.copy(
+                lastSyncTimeMs = System.currentTimeMillis(),
+                hasPendingChanges = false
+            )
+        }
+        "XBEL (Floccus) 同步完成 (${mergedAll.count { !it.isFolder }} 条书签)"
     }
 
     private suspend fun syncPersonalServer(config: SyncConfig, deviceId: String): Result<String> = runCatching {

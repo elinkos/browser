@@ -91,7 +91,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun BookmarksScreen(
     viewModel: BrowserViewModel,
@@ -99,6 +99,7 @@ fun BookmarksScreen(
     onOpenUrl: (String) -> Unit
 ) {
     val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+    val tagsMap by viewModel.bookmarkTags.collectAsStateWithLifecycle()
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -114,16 +115,25 @@ fun BookmarksScreen(
 
     var currentFolderId by remember { mutableStateOf(BookmarkEntity.ROOT_ID) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedTag by remember { mutableStateOf<String?>(null) }
     var ftsResults by remember { mutableStateOf<List<BookmarkArchiveEntity>>(emptyList()) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<BookmarkEntity?>(null) }
     var moveTarget by remember { mutableStateOf<BookmarkEntity?>(null) }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.importBookmarksFromUri(uri)
     }
-    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+    val exportHtmlLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
         if (uri != null) viewModel.exportBookmarksToUri(uri)
+    }
+    val exportXbelLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/xml")) { uri ->
+        if (uri != null) viewModel.exportBookmarksXbelToUri(uri)
+    }
+
+    val allTags = remember(tagsMap) {
+        tagsMap.values.flatten().distinct().sorted()
     }
 
     LaunchedEffect(searchQuery) {
@@ -134,11 +144,14 @@ fun BookmarksScreen(
         }
     }
 
-    val visibleItems = remember(bookmarks, currentFolderId, searchQuery) {
-        if (searchQuery.isBlank()) {
-            bookmarks.filter { it.parentId == currentFolderId }
-        } else {
-            bookmarks.filter {
+    val visibleItems = remember(bookmarks, currentFolderId, searchQuery, selectedTag, tagsMap) {
+        when {
+            !selectedTag.isNullOrBlank() -> bookmarks.filter {
+                !it.isFolder && selectedTag in tagsMap[it.id].orEmpty() &&
+                    (searchQuery.isBlank() || it.title.contains(searchQuery, true) || it.url.contains(searchQuery, true))
+            }
+            searchQuery.isBlank() -> bookmarks.filter { it.parentId == currentFolderId }
+            else -> bookmarks.filter {
                 !it.isFolder && (it.title.contains(searchQuery, true) || it.url.contains(searchQuery, true))
             }
         }
@@ -168,10 +181,10 @@ fun BookmarksScreen(
                     IconButton(onClick = { viewModel.aiOrganizeBookmarks() }, modifier = Modifier.testTag("bookmarks_ai_organize")) {
                         Icon(Icons.Default.AutoAwesome, contentDescription = stringResource(R.string.bookmarks_ai_organize))
                     }
-                    IconButton(onClick = { importLauncher.launch(arrayOf("text/html", "*/*")) }) {
+                    IconButton(onClick = { importLauncher.launch(arrayOf("text/html", "application/xml", "text/xml", "*/*")) }) {
                         Icon(Icons.Default.FileUpload, contentDescription = stringResource(R.string.bookmarks_import))
                     }
-                    IconButton(onClick = { exportLauncher.launch("csci_bookmarks.html") }) {
+                    IconButton(onClick = { showExportDialog = true }) {
                         Icon(Icons.Default.FileDownload, contentDescription = stringResource(R.string.bookmarks_export))
                     }
                 }
@@ -187,6 +200,30 @@ fun BookmarksScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
             )
+
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+            ) {
+                FilterChip(
+                    selected = selectedTag == null,
+                    onClick = { selectedTag = null },
+                    label = { Text("全部") }
+                )
+                allTags.take(12).forEach { tag ->
+                    FilterChip(
+                        selected = selectedTag == tag,
+                        onClick = { selectedTag = if (selectedTag == tag) null else tag },
+                        label = { Text("#$tag") }
+                    )
+                }
+                FilterChip(
+                    selected = false,
+                    onClick = { viewModel.aiTagUntaggedBookmarks() },
+                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                    label = { Text("AI 打标") }
+                )
+            }
 
             if (visibleItems.isEmpty() && ftsResults.isEmpty()) {
                 EmptyState(Icons.Default.Bookmark, stringResource(R.string.bookmarks_empty))
@@ -224,6 +261,16 @@ fun BookmarksScreen(
                                 Text(bm.title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (!bm.isFolder) {
                                     Text(bm.url, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    val bmTags = tagsMap[bm.id].orEmpty()
+                                    if (bmTags.isNotEmpty()) {
+                                        Text(
+                                            text = bmTags.joinToString("  ") { "#$it" },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                             IconButton(onClick = { editTarget = bm }) {
@@ -232,6 +279,7 @@ fun BookmarksScreen(
                             IconButton(onClick = {
                                 scope.launch {
                                     viewModel.runtime.bookmarkRepo.deleteBookmark(bm.id)
+                                    viewModel.runtime.bookmarkTagsRepo.removeTagsFor(bm.id)
                                     viewModel.markSyncPendingIfEnabled()
                                 }
                             }) {
@@ -291,9 +339,30 @@ fun BookmarksScreen(
         )
     }
 
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("选择导出格式") },
+            text = { Text("XBEL 为 Floccus 开源标准格式（保留文件夹与标签），HTML 为通用浏览器书签格式。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExportDialog = false
+                    exportXbelLauncher.launch("bookmarks.xbel")
+                }) { Text("导出 XBEL (Floccus)") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showExportDialog = false
+                    exportHtmlLauncher.launch("csci_bookmarks.html")
+                }) { Text("导出 HTML") }
+            }
+        )
+    }
+
     editTarget?.let { target ->
         var titleInput by remember(target.id) { mutableStateOf(target.title) }
         var urlInput by remember(target.id) { mutableStateOf(target.url) }
+        var tagsInput by remember(target.id) { mutableStateOf(tagsMap[target.id].orEmpty().joinToString(", ")) }
         AlertDialog(
             onDismissRequest = { editTarget = null },
             title = { Text(if (target.isFolder) "编辑文件夹" else "编辑书签") },
@@ -311,6 +380,13 @@ fun BookmarksScreen(
                             value = urlInput,
                             onValueChange = { urlInput = it },
                             label = { Text("网址") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = tagsInput,
+                            onValueChange = { tagsInput = it },
+                            label = { Text("标签（逗号分隔，如：开发, 工具）") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -334,6 +410,10 @@ fun BookmarksScreen(
                             viewModel.runtime.bookmarkRepo.updateFolderTitle(target.id, titleInput)
                         } else {
                             viewModel.runtime.bookmarkRepo.updateBookmark(target.id, titleInput, urlInput)
+                            val parsedTags = tagsInput.split(",", "，", "、", ";")
+                                .map { it.trim().removePrefix("#") }
+                                .filter { it.isNotEmpty() }
+                            viewModel.runtime.bookmarkTagsRepo.setTags(target.id, parsedTags)
                         }
                         viewModel.markSyncPendingIfEnabled()
                     }

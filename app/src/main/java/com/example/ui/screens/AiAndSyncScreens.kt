@@ -424,6 +424,27 @@ fun SyncScreen(
             }
 
             if (config.providerType == SyncProviderType.WEBDAV) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = config.webdavFormat != "xbel",
+                        onClick = { scope.launch { viewModel.runtime.syncConfigRepo.update { it.copy(webdavFormat = "json") } } },
+                        label = { Text("思页原生 JSON") }
+                    )
+                    FilterChip(
+                        selected = config.webdavFormat == "xbel",
+                        onClick = { scope.launch { viewModel.runtime.syncConfigRepo.update { it.copy(webdavFormat = "xbel") } } },
+                        label = { Text("XBEL (Floccus 互通)") }
+                    )
+                }
+                Text(
+                    text = if (config.webdavFormat == "xbel") {
+                        "将在 WebDAV 根目录读写 bookmarks.xbel，可直接与 Chrome / Edge / Firefox 的 Floccus 扩展双向同步。"
+                    } else {
+                        "使用思页浏览器原生快照格式（支持软删除墓碑合并）。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
                 OutlinedTextField(value = webdavUrl, onValueChange = { webdavUrl = it }, label = { Text("WebDAV 服务器地址") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = webdavUser, onValueChange = { webdavUser = it }, label = { Text("用户名") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = webdavPass, onValueChange = { webdavPass = it }, label = { Text("密码（留空保持原密码）") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
