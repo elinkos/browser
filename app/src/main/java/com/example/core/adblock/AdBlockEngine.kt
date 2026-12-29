@@ -45,12 +45,12 @@ class CompiledAdBlockRules(
             generalExceptions.size +
             cosmeticRules.size
 
-    fun shouldBlock(requestUrl: String, pageHost: String, exceptionHosts: Set<String>): Boolean {
+    fun shouldBlock(requestUrl: String, pageHost: String, exceptionHosts: Set<String>, preParsedHost: String? = null): Boolean {
         if (requestUrl.isBlank() || requestUrl.startsWith("data:") || requestUrl.startsWith("about:")) return false
         val cleanPageHost = pageHost.lowercase()
         if (isHostExempt(cleanPageHost, exceptionHosts)) return false
 
-        val reqHost = UrlUtils.extractHost(requestUrl)
+        val reqHost = preParsedHost?.lowercase()?.takeIf { it.isNotBlank() } ?: UrlUtils.extractHost(requestUrl)
         val isThirdParty = cleanPageHost.isNotEmpty() && reqHost.isNotEmpty() &&
             !reqHost.endsWith(cleanPageHost) && !cleanPageHost.endsWith(reqHost)
 
@@ -169,7 +169,7 @@ class AdBlockEngine(private val repository: AdBlockRepository) {
     var compiledRules: CompiledAdBlockRules = CompiledAdBlockRules(emptyMap(), emptyMap(), emptyList(), emptyList(), emptyList())
         private set
 
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.common.SharedHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build()

@@ -76,7 +76,7 @@ class SyncCoordinator(
     private val bookmarkTagsRepo: BookmarkTagsRepository
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private val client = OkHttpClient.Builder()
+    private val client = com.example.common.SharedHttpClient.base.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

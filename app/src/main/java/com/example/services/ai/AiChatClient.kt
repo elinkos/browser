@@ -50,7 +50,7 @@ sealed class AiStreamEvent {
 class AiChatClient {
 
     private val json = Json { ignoreUnknownKeys = true }
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.common.SharedHttpClient.base.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
         .build()

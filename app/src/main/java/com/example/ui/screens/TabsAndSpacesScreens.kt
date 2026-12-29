@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -64,13 +66,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -208,8 +214,12 @@ fun TabsScreen(
                 modifier = Modifier.weight(1f)
             ) {
                 items(filteredTabs, key = { it.id }) { tab ->
+                    val thumb by produceState<android.graphics.Bitmap?>(initialValue = null, tab.id, tab.isIncognito, tab.isHome) {
+                        value = if (!tab.isIncognito && !tab.isHome) viewModel.loadTabThumbnail(tab.id) else null
+                    }
                     TabGridCard(
                         tab = tab,
+                        thumbnail = thumb,
                         isActive = tab.id == ui.activeTabId,
                         onSelect = {
                             viewModel.selectTab(tab.id)
@@ -278,6 +288,7 @@ fun TabsScreen(
 @Composable
 private fun TabGridCard(
     tab: BrowserTab,
+    thumbnail: android.graphics.Bitmap? = null,
     isActive: Boolean,
     onSelect: () -> Unit,
     onTogglePin: () -> Unit,
@@ -381,9 +392,34 @@ private fun TabGridCard(
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(92.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.6f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (thumbnail != null && !thumbnail.isRecycled && !tab.isIncognito) {
+                    Image(
+                        bitmap = thumbnail.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (tab.isIncognito) Icons.Default.VisibilityOff else Icons.Default.Layers,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
         }
     }
 }

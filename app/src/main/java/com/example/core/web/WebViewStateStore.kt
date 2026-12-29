@@ -6,17 +6,29 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Bundle
 import android.os.Parcel
+import android.util.LruCache
 import android.webkit.WebView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 class WebViewStateStore(private val context: Context) {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    // Tiny bounded LRU cache (~1 MB) so TabsScreen never re-decodes JPEGs while scrolling!
+    private val thumbCache = object : LruCache<String, Bitmap>(16) {
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
+            // Do not manually recycle because Compose Image may still hold a reference briefly
+        }
+    }
 
     private val stateDir: File
         get() = File(context.cacheDir, "web-tab-state").apply { mkdirs() }
@@ -34,9 +46,21 @@ class WebViewStateStore(private val context: Context) {
             val parcel = Parcel.obtain()
             try {
                 parcel.writeBundle(bundle)
-                val bytes = parcel.marshall()
-                if (bytes.size <= 900_000) {
-                    fileFor(tabId).writeBytes(bytes)
+                val rawBytes = parcel.marshall()
+                if (rawBytes.size <= MAX_RAW_STATE_BYTES) {
+                    val compressed = ByteArrayOutputStream().use { bos ->
+                        GZIPOutputStream(bos).use { gzip -> gzip.write(rawBytes) }
+                        bos.toByteArray()
+                    }
+                    if (compressed.size <= MAX_COMPRESSED_STATE_BYTES) {
+                        val target = fileFor(tabId)
+                        val tmp = File(target.parentFile, "${target.name}.tmp")
+                        tmp.writeBytes(compressed)
+                        if (!tmp.renameTo(target)) {
+                            tmp.copyTo(target, overwrite = true)
+                            tmp.delete()
+                        }
+                    }
                 }
             } finally {
                 parcel.recycle()
@@ -48,7 +72,14 @@ class WebViewStateStore(private val context: Context) {
         val file = fileFor(tabId)
         if (!file.exists()) return false
         return runCatching {
-            val bytes = file.readBytes()
+            val diskBytes = file.readBytes()
+            if (diskBytes.isEmpty()) return false
+            // Auto-detect GZIP magic bytes (0x1F 0x8B) so legacy uncompressed bundles still restore cleanly!
+            val bytes = if (diskBytes.size >= 2 && diskBytes[0] == 0x1F.toByte() && diskBytes[1] == 0x8B.toByte()) {
+                GZIPInputStream(ByteArrayInputStream(diskBytes)).use { it.readBytes() }
+            } else {
+                diskBytes
+            }
             val parcel = Parcel.obtain()
             try {
                 parcel.unmarshall(bytes, 0, bytes.size)
@@ -70,9 +101,9 @@ class WebViewStateStore(private val context: Context) {
         val h = webView.height
         if (w <= 0 || h <= 0) return
         val bmp = runCatching {
-            val scale = 0.35f
-            val tw = (w * scale).toInt().coerceAtLeast(120)
-            val th = (h * scale).toInt().coerceAtLeast(160)
+            val scale = 0.28f
+            val tw = (w * scale).toInt().coerceIn(100, 320)
+            val th = (h * scale).toInt().coerceIn(120, 480)
             val captured = Bitmap.createBitmap(tw, th, Bitmap.Config.RGB_565)
             val canvas = Canvas(captured)
             canvas.scale(tw.toFloat() / w, th.toFloat() / h)
@@ -81,30 +112,45 @@ class WebViewStateStore(private val context: Context) {
             captured
         }.getOrNull() ?: return
 
+        thumbCache.put(tabId, bmp)
         val target = thumbFor(tabId)
         ioScope.launch {
             runCatching {
                 FileOutputStream(target).use { out ->
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 68, out)
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 64, out)
                 }
             }
-            bmp.recycle()
         }
     }
 
     fun loadThumbnail(tabId: String): Bitmap? {
+        thumbCache.get(tabId)?.takeIf { !it.isRecycled }?.let { return it }
         val file = thumbFor(tabId)
         if (!file.exists()) return null
-        return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return runCatching {
+            BitmapFactory.decodeFile(file.absolutePath, opts)?.also { bmp ->
+                thumbCache.put(tabId, bmp)
+            }
+        }.getOrNull()
     }
 
     fun deleteState(tabId: String) {
+        thumbCache.remove(tabId)
         runCatching { fileFor(tabId).delete() }
         runCatching { thumbFor(tabId).delete() }
     }
 
     fun clearAll() {
+        thumbCache.evictAll()
         runCatching { stateDir.listFiles()?.forEach { it.delete() } }
         runCatching { thumbDir.listFiles()?.forEach { it.delete() } }
+    }
+
+    companion object {
+        private const val MAX_RAW_STATE_BYTES = 2_600_000 // 2.6 MB raw (handles heavy SPAs!)
+        private const val MAX_COMPRESSED_STATE_BYTES = 1_200_000
     }
 }

@@ -95,7 +95,7 @@ fun PasswordVaultScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
     var showClearConfirm by remember { mutableStateOf(false) }
-    var revealedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var revealedPasswords by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val hasExternalAutofill = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -250,8 +250,8 @@ fun PasswordVaultScreen(
                 }
             } else {
                 items(filtered, key = { it.id }) { cred ->
-                    val revealed = cred.id in revealedIds
-                    val plain = remember(cred.id, cred.encryptedPassword) { cred.decryptedPassword() }
+                    val revealedPlain = revealedPasswords[cred.id]
+                    val revealed = revealedPlain != null
                     val matchesCurrentSite = activeHost.isNotBlank() && run {
                         val ch = cred.host.lowercase().removePrefix("www.")
                         val ah = activeHost.lowercase().removePrefix("www.")
@@ -283,10 +283,10 @@ fun PasswordVaultScreen(
                                     )
                                     if (revealed) {
                                         Text(
-                                            text = if (plain.isEmpty()) "⚠ 解密失败（请删除重存）" else plain,
+                                            text = if (revealedPlain.isNullOrEmpty()) "⚠ 解密失败（请删除重存）" else revealedPlain,
                                             style = MaterialTheme.typography.bodySmall,
                                             fontFamily = MonoFontFamily,
-                                            color = if (plain.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                            color = if (revealedPlain.isNullOrEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                         )
                                     }
                                 }
@@ -308,7 +308,12 @@ fun PasswordVaultScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 TextButton(onClick = {
-                                    revealedIds = if (revealed) revealedIds - cred.id else revealedIds + cred.id
+                                    revealedPasswords = if (revealed) {
+                                        revealedPasswords - cred.id
+                                    } else {
+                                        // Decrypt lazily only when explicitly requested!
+                                        revealedPasswords + (cred.id to cred.decryptedPassword())
+                                    }
                                 }) {
                                     Icon(
                                         imageVector = if (revealed) Icons.Default.VisibilityOff else Icons.Default.Visibility,
@@ -330,12 +335,20 @@ fun PasswordVaultScreen(
                                     }
                                 }
                                 TextButton(onClick = {
+                                    val plain = revealedPlain ?: cred.decryptedPassword()
                                     if (plain.isEmpty()) {
                                         viewModel.showBanner("该条密码无法解密，请删除后重新保存")
                                     } else {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        cm?.setPrimaryClip(ClipData.newPlainText("Password", plain))
-                                        viewModel.showBanner("已复制密码")
+                                        val clip = ClipData.newPlainText("Password", plain)
+                                        // Mask password in Android 13+ system clipboard preview overlay!
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                            clip.description.extras = android.os.PersistableBundle().apply {
+                                                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                            }
+                                        }
+                                        cm?.setPrimaryClip(clip)
+                                        viewModel.showBanner("已安全复制密码")
                                     }
                                 }) {
                                     Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -344,6 +357,7 @@ fun PasswordVaultScreen(
                                 }
                                 Spacer(Modifier.weight(1f))
                                 IconButton(onClick = {
+                                    revealedPasswords = revealedPasswords - cred.id
                                     scope.launch { viewModel.runtime.passwordVaultRepo.deleteCredential(cred.id) }
                                 }) {
                                     Icon(Icons.Default.Delete, contentDescription = "删除", modifier = Modifier.size(18.dp))

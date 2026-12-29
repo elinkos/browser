@@ -678,9 +678,11 @@ fun DownloadsScreen(
     }
 
     LaunchedEffect(records) {
+        if (records.isEmpty()) return@LaunchedEffect
         val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager ?: return@LaunchedEffect
         while (true) {
             val next = HashMap<Long, Pair<String, Int>>()
+            var hasActive = false
             records.forEach { rec ->
                 runCatching {
                     val cursor = dm.query(DownloadManager.Query().setFilterById(rec.systemDownloadId))
@@ -693,6 +695,9 @@ fun DownloadsScreen(
                             val total = if (totalIdx >= 0) c.getLong(totalIdx) else -1L
                             val done = if (doneIdx >= 0) c.getLong(doneIdx) else 0L
                             val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else 0
+                            if (st != DownloadManager.STATUS_SUCCESSFUL && st != DownloadManager.STATUS_FAILED) {
+                                hasActive = true
+                            }
                             val label = when (st) {
                                 DownloadManager.STATUS_SUCCESSFUL -> "已完成"
                                 DownloadManager.STATUS_FAILED -> "失败"
@@ -705,7 +710,8 @@ fun DownloadsScreen(
                 }
             }
             statusMap = next
-            delay(1000)
+            if (!hasActive) break
+            delay(1200)
         }
     }
 

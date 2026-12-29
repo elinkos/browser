@@ -85,11 +85,14 @@ class MultiThreadDownloader(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    // Transient session headers kept ONLY in memory (never written to disk!) for authenticated downloads.
+    private data class RequestHeaders(val userAgent: String = "", val cookie: String = "", val referer: String = "")
+    private val runtimeHeaders = java.util.concurrent.ConcurrentHashMap<String, RequestHeaders>()
     private val persistLock = Any()
     private val json = Json { ignoreUnknownKeys = true }
     private val stateFile: File by lazy { File(context.filesDir, "mt_downloads_state.json") }
     private var lastPersistAtMs: Long = 0L
-    private val client = OkHttpClient.Builder()
+    private val client = com.example.common.SharedHttpClient.base.newBuilder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -126,7 +129,15 @@ class MultiThreadDownloader(private val context: Context) {
         return trimmed
     }
 
-    fun enqueue(rawUrl: String, overrideFileName: String? = null, mimeType: String = "", threads: Int = 4): MultiThreadDownloadTask? {
+    fun enqueue(
+        rawUrl: String,
+        overrideFileName: String? = null,
+        mimeType: String = "",
+        threads: Int = 4,
+        userAgent: String = "",
+        cookie: String = "",
+        referer: String = ""
+    ): MultiThreadDownloadTask? {
         val url = parseDownloadUrl(rawUrl)
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
         val guessed = runCatching { URLUtil.guessFileName(url, null, mimeType.ifBlank { null }) }
@@ -141,10 +152,68 @@ class MultiThreadDownloader(private val context: Context) {
             threadCount = threads.coerceIn(1, 8),
             status = DownloadTaskStatus.PENDING
         )
+        if (userAgent.isNotBlank() || cookie.isNotBlank() || referer.isNotBlank()) {
+            runtimeHeaders[task.id] = RequestHeaders(userAgent = userAgent, cookie = cookie, referer = referer)
+        }
         _tasks.update { listOf(task) + it }
         persistTasks(force = true)
         startTask(task.id)
         return task
+    }
+
+    /**
+     * Decodes a `data:` URI (or blob converted via FileReader.readAsDataURL) and saves directly to Downloads/CSCI.
+     */
+    fun saveDataUrlToDownloads(
+        dataUrl: String,
+        suggestedName: String,
+        fallbackMimeType: String = "",
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        scope.launch {
+            val res = runCatching {
+                val commaIdx = dataUrl.indexOf(',')
+                if (commaIdx <= 0) error("无效的数据链接")
+                val meta = dataUrl.substring(5, commaIdx) // after "data:"
+                val isBase64 = meta.contains(";base64", ignoreCase = true)
+                val mime = meta.substringBefore(";").ifBlank { fallbackMimeType.ifBlank { "application/octet-stream" } }
+                val payload = dataUrl.substring(commaIdx + 1)
+                val bytes = if (isBase64) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    java.net.URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                }
+                val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime).orEmpty()
+                val rawName = suggestedName.trim().ifBlank { "download_${System.currentTimeMillis()}" }
+                    .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val finalName = if (rawName.contains(".") || ext.isBlank()) rawName else "$rawName.$ext"
+                val tmpFile = File(partsDir, "data_${UUID.randomUUID().toString().take(8)}.bin")
+                try {
+                    tmpFile.writeBytes(bytes)
+                    val saved = exportMergedToDownloads(finalName, mime, listOf(tmpFile))
+                    val task = MultiThreadDownloadTask(
+                        url = "blob://local/$finalName",
+                        fileName = finalName,
+                        mimeType = mime,
+                        threadCount = 1,
+                        totalBytes = bytes.size.toLong(),
+                        downloadedBytes = bytes.size.toLong(),
+                        status = DownloadTaskStatus.COMPLETED,
+                        savedLocation = saved.first,
+                        savedUri = saved.second
+                    )
+                    _tasks.update { listOf(task) + it }
+                    persistTasks(force = true)
+                    finalName
+                } finally {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                res.onSuccess { name -> onDone(true, name) }
+                    .onFailure { err -> onDone(false, err.message ?: "保存失败") }
+            }
+        }
     }
 
     fun startTask(taskId: String) {
@@ -189,6 +258,7 @@ class MultiThreadDownloader(private val context: Context) {
         if (deleteLocalFile && victim != null && victim.savedUri.isNotBlank()) {
             deleteFileByUri(victim.savedUri)
         }
+        runtimeHeaders.remove(taskId)
         cleanupParts(taskId)
         _tasks.update { list -> list.filterNot { it.id == taskId } }
         persistTasks(force = true)
@@ -324,12 +394,23 @@ class MultiThreadDownloader(private val context: Context) {
 
     private suspend fun executeTask(taskId: String) {
         val current = _tasks.value.find { it.id == taskId } ?: return
+        val hdr = runtimeHeaders[taskId]
+        fun Request.Builder.applySessionHeaders(): Request.Builder {
+            if (hdr != null) {
+                if (hdr.userAgent.isNotBlank()) header("User-Agent", hdr.userAgent)
+                if (hdr.cookie.isNotBlank()) header("Cookie", hdr.cookie)
+                if (hdr.referer.isNotBlank() && (hdr.referer.startsWith("http://", true) || hdr.referer.startsWith("https://", true))) {
+                    header("Referer", hdr.referer)
+                }
+            }
+            return this
+        }
         // Probe Content-Length & Range support
         var totalLen = current.totalBytes
         var supportsRange = current.supportsRange
         if (totalLen <= 0L) {
             runCatching {
-                val headReq = Request.Builder().url(current.url).head().build()
+                val headReq = Request.Builder().url(current.url).applySessionHeaders().head().build()
                 client.newCall(headReq).execute().use { resp ->
                     if (resp.isSuccessful) {
                         totalLen = resp.header("Content-Length")?.toLongOrNull() ?: -1L
@@ -340,7 +421,7 @@ class MultiThreadDownloader(private val context: Context) {
             if (!supportsRange || totalLen <= 0L) {
                 // Try a 1-byte range probe
                 runCatching {
-                    val probeReq = Request.Builder().url(current.url).header("Range", "bytes=0-0").get().build()
+                    val probeReq = Request.Builder().url(current.url).applySessionHeaders().header("Range", "bytes=0-0").get().build()
                     client.newCall(probeReq).execute().use { resp ->
                         if (resp.code == 206) {
                             supportsRange = true
@@ -376,7 +457,7 @@ class MultiThreadDownloader(private val context: Context) {
             val partFile = File(taskDir, "part_0")
             val existing = if (supportsRange && partFile.exists()) partFile.length() else 0L
             downloadedCounter.set(existing)
-            val reqBuilder = Request.Builder().url(current.url)
+            val reqBuilder = Request.Builder().url(current.url).applySessionHeaders()
             if (supportsRange && existing > 0L) {
                 reqBuilder.header("Range", "bytes=$existing-")
             }
@@ -395,7 +476,8 @@ class MultiThreadDownloader(private val context: Context) {
                 }
             }
             val saved = exportMergedToDownloads(current.fileName, current.mimeType, listOf(partFile))
-            cleanupParts(taskId)
+            runtimeHeaders.remove(taskId)
+        cleanupParts(taskId)
             updateTask(taskId) {
                 it.copy(
                     status = DownloadTaskStatus.COMPLETED,
@@ -425,6 +507,7 @@ class MultiThreadDownloader(private val context: Context) {
 
                         val req = Request.Builder()
                             .url(current.url)
+                            .applySessionHeaders()
                             .header("Range", "bytes=${start + have}-$end")
                             .build()
                         client.newCall(req).execute().use { resp ->
@@ -446,7 +529,8 @@ class MultiThreadDownloader(private val context: Context) {
             }
 
             val saved = exportMergedToDownloads(current.fileName, current.mimeType, partFiles)
-            cleanupParts(taskId)
+            runtimeHeaders.remove(taskId)
+        cleanupParts(taskId)
             updateTask(taskId) {
                 it.copy(
                     status = DownloadTaskStatus.COMPLETED,
@@ -508,6 +592,10 @@ class MultiThreadDownloader(private val context: Context) {
                     updated
                 } else it
             }
+        }
+        if (shouldForcePersist) {
+            val completed = _tasks.value.find { it.id == taskId }?.status == DownloadTaskStatus.COMPLETED
+            if (completed) runtimeHeaders.remove(taskId)
         }
         persistTasks(force = shouldForcePersist)
     }

@@ -80,6 +80,7 @@ interface WebEventListener {
     fun onWebPermissionRequest(tabId: String, request: PermissionRequest)
     fun onFileChooser(callback: ValueCallback<Array<Uri>>, acceptTypes: Array<String>, multiple: Boolean)
     fun onDownloadRequested(url: String, userAgent: String, contentDisposition: String, mimeType: String)
+    fun onBlobDataDownloaded(dataUrl: String, fileName: String, mimeType: String) {}
     fun onOpenNewTabRequested(url: String, inBackground: Boolean = false)
     fun onSelectionAction(action: SelectionAction, selectedText: String)
     fun onLongPressHit(type: Int, extra: String)
@@ -577,6 +578,19 @@ class WebRuntimeRegistry(
             },
             "CsciTranslateBridge"
         )
+        webView.addJavascriptInterface(
+            object {
+                @android.webkit.JavascriptInterface
+                fun saveDataUrl(dataUrl: String, fileName: String, mimeType: String) {
+                    if (dataUrl.startsWith("data:", ignoreCase = true)) {
+                        android.os.Handler(Looper.getMainLooper()).post {
+                            listener.onBlobDataDownloaded(dataUrl, fileName, mimeType)
+                        }
+                    }
+                }
+            },
+            "CsciDownloadBridge"
+        )
 
         webView.setOnLongClickListener {
             val hit = webView.hitTestResult
@@ -643,7 +657,8 @@ class WebRuntimeRegistry(
                         val blocked = adBlockEngine.compiledRules.shouldBlock(
                             requestUrl = reqUrl,
                             pageHost = pageHost,
-                            exceptionHosts = currentAdBlockExceptions
+                            exceptionHosts = currentAdBlockExceptions,
+                            preParsedHost = reqHost
                         )
                         if (blocked) {
                             listener.onAdBlocked(tabId)

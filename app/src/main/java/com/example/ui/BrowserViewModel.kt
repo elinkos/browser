@@ -1008,6 +1008,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                                         aiClient = runtime.aiClient,
                                         aiProvider = aiSettings.value.activeProvider,
                                         aiConfigured = aiCfg,
+                                        isIncognito = tab.isIncognito,
                                         onSegmentReady = { segId, trText, usedLabel ->
                                             succeededIds.add(segId)
                                             val currentSize = synchronized(results) {
@@ -1857,14 +1858,64 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }.getOrDefault(false)
     }
 
+    override fun onBlobDataDownloaded(dataUrl: String, fileName: String, mimeType: String) {
+        runtime.multiThreadDownloader.saveDataUrlToDownloads(
+            dataUrl = dataUrl,
+            suggestedName = fileName,
+            fallbackMimeType = mimeType
+        ) { ok, info ->
+            showBanner(if (ok) "已保存：$info" else "保存失败：$info")
+        }
+    }
+
     private fun executeDownload(pending: PendingDownloadRequest, customFileName: String) {
         val resolvedUrl = runtime.multiThreadDownloader.parseDownloadUrl(pending.url)
+        if (resolvedUrl.startsWith("data:", ignoreCase = true)) {
+            onBlobDataDownloaded(resolvedUrl, customFileName, pending.mimeType)
+            return
+        }
+        if (resolvedUrl.startsWith("blob:", ignoreCase = true)) {
+            val activeTab = _uiState.value.activeTab
+            val wv = activeTab?.let { runtime.webRegistry.getExisting(it.id) }
+            if (wv != null) {
+                val uJson = org.json.JSONObject.quote(resolvedUrl)
+                val nJson = org.json.JSONObject.quote(customFileName)
+                val mJson = org.json.JSONObject.quote(pending.mimeType)
+                wv.evaluateJavascript(
+                    """
+                    (function(){
+                      fetch($uJson).then(function(r){ return r.blob(); }).then(function(b){
+                        var fr = new FileReader();
+                        fr.onloadend = function(){
+                          if (window.CsciDownloadBridge && typeof fr.result === 'string') {
+                            window.CsciDownloadBridge.saveDataUrl(fr.result, $nJson, b.type || $mJson);
+                          }
+                        };
+                        fr.readAsDataURL(b);
+                      }).catch(function(){});
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+                showBanner("正在保存网页导出文件：$customFileName")
+            } else {
+                showBanner("无法读取 blob 链接，请留在原页面重试")
+            }
+            return
+        }
         if (resolvedUrl.startsWith("http://", true) || resolvedUrl.startsWith("https://", true)) {
+            val activeTab = _uiState.value.activeTab
+            val cookie = if (activeTab?.isIncognito == true) "" else {
+                runCatching { android.webkit.CookieManager.getInstance().getCookie(resolvedUrl).orEmpty() }.getOrDefault("")
+            }
             val task = runtime.multiThreadDownloader.enqueue(
                 rawUrl = resolvedUrl,
                 overrideFileName = customFileName,
                 mimeType = pending.mimeType,
-                threads = settings.value.downloadThreadCount
+                threads = settings.value.downloadThreadCount,
+                userAgent = pending.userAgent,
+                cookie = cookie,
+                referer = activeTab?.url.orEmpty()
             )
             if (task != null) {
                 showBanner("已开启多线程下载：${task.fileName}")

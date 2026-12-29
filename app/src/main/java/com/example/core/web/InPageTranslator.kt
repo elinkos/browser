@@ -61,7 +61,7 @@ object InPageTranslator {
 
     private val json = Json { ignoreUnknownKeys = true }
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val httpClient = OkHttpClient.Builder()
+    private val httpClient = com.example.common.SharedHttpClient.base.newBuilder()
         .connectTimeout(4, TimeUnit.SECONDS)
         .readTimeout(9, TimeUnit.SECONDS)
         .build()
@@ -626,6 +626,7 @@ object InPageTranslator {
         aiClient: AiChatClient,
         aiProvider: AiProviderConfig,
         aiConfigured: Boolean,
+        isIncognito: Boolean = false,
         onSegmentReady: suspend (id: Int, translated: String, engineLabel: String) -> Unit
     ): Result<TranslationBatchOutcome> {
         if (segments.isEmpty()) return Result.success(TranslationBatchOutcome(emptyMap(), ""))
@@ -658,7 +659,7 @@ object InPageTranslator {
                 targetLang = targetLanguageCode("google"),
                 onLineReady = { id, tr ->
                     val orig = missing.find { it.id == id }?.text
-                    if (orig != null) putCache("$providerId:$target:$orig", tr)
+                    if (orig != null && !isIncognito) putCache("$providerId:$target:$orig", tr)
                     onSegmentReady(id, tr, label)
                 }
             )
@@ -692,7 +693,7 @@ object InPageTranslator {
                 lastLabel = engineDisplayLabel(engine)
                 for ((id, tr) in map) {
                     val orig = remaining.find { it.id == id }?.text
-                    if (orig != null) putCache("$providerId:$target:$orig", tr)
+                    if (orig != null && !isIncognito) putCache("$providerId:$target:$orig", tr)
                     accumulated[id] = tr
                     onSegmentReady(id, tr, lastLabel)
                 }
@@ -718,7 +719,7 @@ object InPageTranslator {
                 targetLang = targetLanguageCode("google"),
                 onLineReady = { id, tr ->
                     val orig = remaining.find { it.id == id }?.text
-                    if (orig != null) putCache("$providerId:$target:$orig", tr)
+                    if (orig != null && !isIncognito) putCache("$providerId:$target:$orig", tr)
                     onSegmentReady(id, tr, aiLabel)
                 }
             )
