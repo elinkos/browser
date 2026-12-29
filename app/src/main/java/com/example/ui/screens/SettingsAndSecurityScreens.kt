@@ -824,9 +824,9 @@ fun SettingsScreen(
 
     if (showIconStyleDialog) {
         val iconOptions = listOf(
-            "jade" to "极简翡翠（扁平浏览器窗口）",
-            "blue" to "午夜海蓝（扁平极简地球）",
-            "ink" to "素墨黑白（高对比极简风）"
+            "jade" to "极简翡翠（统一轨道地球）",
+            "blue" to "午夜海蓝（统一轨道地球）",
+            "ink" to "素墨黑白（统一轨道地球）"
         )
         AlertDialog(
             onDismissRequest = { showIconStyleDialog = false },

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Unified Original Brand Mark: Orbital Globe (System Monochrome Themed Icon) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -6,19 +7,25 @@
     android:viewportHeight="108">
     <path
         android:fillColor="#00000000"
-        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z"
-        android:strokeWidth="5"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+        android:strokeWidth="5.2"
         android:strokeColor="#FFFFFF" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-28">
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M54,27 A11.5,27 0 1,1 53.99,27 Z"
+            android:strokeWidth="3.8"
+            android:strokeColor="#FFFFFF" />
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M27,54 A27,11.5 0 1,1 27,54.01 Z"
+            android:strokeWidth="4.4"
+            android:strokeColor="#FFFFFF" />
+    </group>
     <path
-        android:fillColor="#00000000"
-        android:pathData="M29,56 C41,45 64,43 79,51"
-        android:strokeWidth="4.4"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round" />
-    <path
-        android:fillColor="#00000000"
-        android:pathData="M53,29 C44,43 44,65 53,79"
-        android:strokeWidth="4.4"
-        android:strokeColor="#FFFFFF"
-        android:strokeLineCap="round" />
+        android:fillColor="#FFFFFF"
+        android:pathData="M73.8,29.7 A4.5,4.5 0 1,1 73.79,29.7 Z" />
 </vector>

@@ -1,20 +1,36 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Crisp negative-space geometric globe ribbon browser icon (Jade Default) -->
+<!-- Unified Original Brand Mark: Orbital Globe (Jade Default) -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Pure white solid browser sphere -->
+    <!-- Outer globe sphere (r=28, safely inside 66dp adaptive safe zone) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,26 A28,28 0 1,1 53.99,26 Z"
+        android:strokeWidth="5.2"
+        android:strokeColor="#FFFFFF" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:rotation="-28">
+        <!-- Secondary vertical meridian ellipse -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M54,27 A11.5,27 0 1,1 53.99,27 Z"
+            android:strokeAlpha="0.82"
+            android:strokeWidth="3.8"
+            android:strokeColor="#CCFBF1" />
+        <!-- Primary horizontal latitude ellipse -->
+        <path
+            android:fillColor="#00000000"
+            android:pathData="M27,54 A27,11.5 0 1,1 27,54.01 Z"
+            android:strokeWidth="4.4"
+            android:strokeColor="#5EEAD4" />
+    </group>
+    <!-- Orbital spark node centered cleanly on upper-right rim (angle -45 deg, r=28) -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,28 A26,26 0 1,1 53.99,28 Z" />
-    <!-- Sweeping negative-space latitude arc (cuts cleanly through sphere like a modern browser mark) -->
-    <path
-        android:fillColor="#0F766E"
-        android:pathData="M26,56 C38,44 64,42 82,50 L82,56 C64,48 39,50 26,62 Z" />
-    <!-- Second graceful negative-space longitude sweep -->
-    <path
-        android:fillColor="#0F766E"
-        android:pathData="M56,26 C46,42 46,66 56,82 L50,82 C40,66 40,42 50,26 Z" />
+        android:pathData="M73.8,29.7 A4.5,4.5 0 1,1 73.79,29.7 Z" />
 </vector>
