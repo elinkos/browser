@@ -294,15 +294,25 @@ object InPageTranslator {
             var mutTimer = null;
             if (window.MutationObserver && document.body) {
               window.__csciTrObs = new MutationObserver(function(muts){
-                if (!window.__csciAutoTrOn) return;
+                if (!window.__csciAutoTrOn || mutTimer) return;
+                var meaningful = false;
                 for (var i = 0; i < muts.length; i++) {
                   var t = muts[i].target;
                   if (t && t.closest && t.closest('.csci-tr-target')) continue;
-                  if (muts[i].addedNodes && muts[i].addedNodes.length > 0) {
-                    if (mutTimer) clearTimeout(mutTimer);
-                    mutTimer = setTimeout(function(){ window.__csciPingTranslate(180); }, 550);
-                    break;
+                  var added = muts[i].addedNodes;
+                  if (added && added.length > 0) {
+                    for (var j = 0; j < added.length; j++) {
+                      var txt = (added[j].textContent || '').trim();
+                      if (txt.length >= 12) { meaningful = true; break; }
+                    }
+                    if (meaningful) break;
                   }
+                }
+                if (meaningful) {
+                  mutTimer = setTimeout(function(){
+                    mutTimer = null;
+                    window.__csciPingTranslate(260);
+                  }, 1200);
                 }
               });
               window.__csciTrObs.observe(document.body, { childList: true, subtree: true });
@@ -350,12 +360,12 @@ object InPageTranslator {
             var blockSel = activeRule ? (activeRule.sel + ',p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dd,dt,td,th,summary,caption') : 'p,h1,h2,h3,h4,h5,h6,li,blockquote,figcaption,dd,dt,td,th,summary,caption';
             var leafSel = 'article div,main div,section div,.markdown-body div,[data-testid="tweetText"],yt-formatted-string,div.title,span.titleline,.commtext,.comment,a.title';
 
-            // Collect document + all reachable open Shadow DOM roots (max depth 5)
+            // Collect document + all reachable open Shadow DOM roots (skip heavy SVG/script subtrees)
             var roots = [document];
             function collectShadowRoots(root, depth) {
-              if (!root || depth > 5 || roots.length > 80) return;
-              var all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-              for (var i = 0; i < all.length && roots.length <= 80; i++) {
+              if (!root || depth > 4 || roots.length > 60) return;
+              var all = root.querySelectorAll ? root.querySelectorAll('*:not(script):not(style):not(svg):not(path):not(noscript):not(iframe):not(img):not(br):not(hr)') : [];
+              for (var i = 0; i < all.length && roots.length <= 60; i++) {
                 var sr = all[i].shadowRoot;
                 if (sr) {
                   roots.push(sr);

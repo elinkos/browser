@@ -28,7 +28,8 @@ import kotlin.coroutines.resume
 object PageCaptureService {
 
     suspend fun saveScreenshot(context: Context, webView: WebView, title: String, longCapture: Boolean = false): String? {
-        val bitmap = captureWebViewBitmap(webView, longCapture) ?: return null
+        val bitmap = if (longCapture) captureLongScreenshotByTiles(webView) else captureViewportBitmap(webView)
+        if (bitmap == null) return null
         val fileName = "${UrlUtils.sanitizeFilename(title)}_${System.currentTimeMillis()}.png"
         return withContext(Dispatchers.IO) {
             runCatching {
@@ -58,24 +59,51 @@ object PageCaptureService {
         }
     }
 
-    private fun captureWebViewBitmap(webView: WebView, longCapture: Boolean): Bitmap? {
+    private fun captureViewportBitmap(webView: WebView): Bitmap? {
         val width = webView.width.coerceAtLeast(1)
         val viewportHeight = webView.height.coerceAtLeast(1)
-        val targetHeight = if (longCapture) {
-            val contentHeightPx = (webView.contentHeight * webView.scale).toInt().coerceAtLeast(viewportHeight)
-            val maxHeightPx = (24_000_000L / width.toLong()).toInt().coerceAtLeast(viewportHeight)
-            contentHeightPx.coerceAtMost(maxHeightPx)
-        } else {
-            viewportHeight
-        }
         return runCatching {
-            val bitmap = Bitmap.createBitmap(width, targetHeight, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(width, viewportHeight, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bitmap)
-            if (!longCapture) {
-                canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
-            }
+            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
             webView.draw(canvas)
             bitmap
+        }.getOrNull()
+    }
+
+    /**
+     * Tile-stitched long screenshot WITHOUT enabling WebView.enableSlowWholeDocumentDraw()
+     * so normal browsing & scrolling keep full Chromium viewport-tile performance!
+     */
+    private suspend fun captureLongScreenshotByTiles(webView: WebView): Bitmap? = withContext(Dispatchers.Main) {
+        val width = webView.width.coerceAtLeast(1)
+        val viewH = webView.height.coerceAtLeast(1)
+        val contentH = (webView.contentHeight * webView.scale).toInt().coerceAtLeast(viewH)
+        val maxHeightPx = (24_000_000L / width.toLong()).toInt().coerceAtLeast(viewH)
+        val totalH = contentH.coerceAtMost(maxHeightPx)
+        val origScrollX = webView.scrollX
+        val origScrollY = webView.scrollY
+
+        runCatching {
+            val out = Bitmap.createBitmap(width, totalH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            var y = 0
+            while (y < totalH) {
+                val sliceH = (totalH - y).coerceAtMost(viewH)
+                val targetScrollY = (y + sliceH - viewH).coerceAtLeast(0).coerceAtMost((contentH - viewH).coerceAtLeast(0))
+                webView.scrollTo(origScrollX, targetScrollY)
+                kotlinx.coroutines.delay(90)
+                val tile = captureViewportBitmap(webView) ?: break
+                val srcTop = (y - targetScrollY).coerceIn(0, (tile.height - sliceH).coerceAtLeast(0))
+                val srcRect = android.graphics.Rect(0, srcTop, tile.width, (srcTop + sliceH).coerceAtMost(tile.height))
+                val dstRect = android.graphics.Rect(0, y, width, y + sliceH)
+                canvas.drawBitmap(tile, srcRect, dstRect, null)
+                tile.recycle()
+                y += sliceH
+            }
+            out
+        }.also {
+            runCatching { webView.scrollTo(origScrollX, origScrollY) }
         }.getOrNull()
     }
 

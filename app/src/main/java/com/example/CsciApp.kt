@@ -13,7 +13,6 @@ class CsciApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        runCatching { WebView.enableSlowWholeDocumentDraw() }
         CrashLogManager(this).installUncaughtHandler()
         com.example.core.web.InPageTranslator.initDiskCache(this)
         runtime = BrowserAppRuntime(this)

@@ -502,7 +502,8 @@ class WebRuntimeRegistry(
         // Keep initial live AdBlock flags synced before first request fires
         currentAdBlockEnabled = adBlockSettings.masterEnabled
         currentAdBlockExceptions = adBlockSettings.exceptionHosts.toSet()
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Leave layer type at default NONE: Chromium WebView is already hardware-accelerated,
+        // and LAYER_TYPE_HARDWARE adds an extra offscreen FBO layer that hurts scrolling on heavy pages.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching {
                 webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
@@ -1189,12 +1190,25 @@ class WebRuntimeRegistry(
                   }
                 }, true);
                 var timer = null;
-                var obs = new MutationObserver(function(){
+                var obs = new MutationObserver(function(muts){
                   if (timer) return;
+                  var maybeHasInput = false;
+                  for (var i = 0; i < muts.length && !maybeHasInput; i++) {
+                    var added = muts[i].addedNodes;
+                    if (!added || !added.length) continue;
+                    for (var j = 0; j < added.length; j++) {
+                      var n = added[j];
+                      if (n.nodeType === 1 && (n.tagName === 'INPUT' || n.tagName === 'FORM' || (n.querySelector && n.querySelector('input[type="password"]')))) {
+                        maybeHasInput = true;
+                        break;
+                      }
+                    }
+                  }
+                  if (!maybeHasInput) return;
                   timer = setTimeout(function(){
                     timer = null;
                     checkPasswordField();
-                  }, 350);
+                  }, 900);
                 });
                 if (document.documentElement) {
                   obs.observe(document.documentElement, { childList: true, subtree: true });
