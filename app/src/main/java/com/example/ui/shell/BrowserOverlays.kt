@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -160,6 +161,7 @@ fun BrowserMenuSheet(
     onToggleLandscape: () -> Unit = {},
     onOpenMediaSniffer: () -> Unit = {},
     onScanQr: () -> Unit = {},
+    onPasswordVault: () -> Unit = {},
     onSaveOffline: () -> Unit,
     onSaveReadingList: () -> Unit,
     onScreenshot: () -> Unit,
@@ -181,6 +183,7 @@ fun BrowserMenuSheet(
         add(MenuTileItem("adblock", stringResource(R.string.menu_adblock), Icons.Default.Shield) { onDismiss(); onAdBlock() })
         add(MenuTileItem("scripts", stringResource(R.string.menu_userscripts), Icons.Default.Extension) { onDismiss(); onUserscripts() })
         add(MenuTileItem("ai", stringResource(R.string.menu_ai_assistant), Icons.Default.AutoAwesome) { onDismiss(); onAiChat() })
+        add(MenuTileItem("vault", "密码箱", Icons.Default.VpnKey) { onDismiss(); onPasswordVault() })
         add(MenuTileItem("scan", "扫一扫", Icons.Default.QrCodeScanner) { onDismiss(); onScanQr() })
         if (!isHome) {
             add(MenuTileItem("reader", stringResource(R.string.menu_reader_mode), Icons.AutoMirrored.Filled.MenuBook) { onDismiss(); onReaderMode() })
@@ -835,6 +838,7 @@ fun SiteSettingsSheet(
     onUpdate: ((SiteSettings) -> SiteSettings) -> Unit,
     onReset: () -> Unit,
     onOpenDiagnostics: () -> Unit = {},
+    onOpenPasswordVault: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
@@ -859,6 +863,14 @@ fun SiteSettingsSheet(
                 modifier = Modifier.padding(horizontal = 12.dp)
             ) {
                 Text("页面诊断 / 查看控制台报错")
+            }
+            TextButton(
+                onClick = { onDismiss(); onOpenPasswordVault() },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("打开密码箱 / 填入账号密码")
             }
             SettingsSwitchItem(
                 title = "加载图片",
@@ -924,6 +936,7 @@ fun SiteSecuritySheet(
     onReset: () -> Unit,
     onOpenFullSettings: () -> Unit,
     onOpenDiagnostics: () -> Unit = {},
+    onOpenPasswordVault: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val isHttps = url.startsWith("https://", ignoreCase = true)
@@ -1005,6 +1018,14 @@ fun SiteSecuritySheet(
                 modifier = Modifier.padding(horizontal = 12.dp)
             ) {
                 Text("页面诊断 / 查看控制台报错")
+            }
+            TextButton(
+                onClick = { onDismiss(); onOpenPasswordVault() },
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("打开密码箱 / 填入账号密码")
             }
             SettingsSwitchItem(
                 title = "加载网页图片",

@@ -147,7 +147,8 @@ fun BrowserShellScreen(
     onNavigateUserscripts: () -> Unit,
     onNavigateSettings: () -> Unit,
     onNavigateAdBlock: () -> Unit,
-    onNavigateScanQr: () -> Unit = {}
+    onNavigateScanQr: () -> Unit = {},
+    onNavigatePasswordVault: () -> Unit = {}
 ) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -587,6 +588,7 @@ fun BrowserShellScreen(
                 if (settings.mediaSnifferEnabled) viewModel.rescanMediaInActiveTab()
             },
             onScanQr = onNavigateScanQr,
+            onPasswordVault = onNavigatePasswordVault,
             onSaveOffline = viewModel::saveOfflinePage,
             onSaveReadingList = viewModel::saveToReadingList,
             onScreenshot = { showScreenshotChoiceDialog = true },
@@ -780,6 +782,7 @@ fun BrowserShellScreen(
             },
             onOpenFullSettings = { showSiteSettingsSheet = true },
             onOpenDiagnostics = viewModel::openPageDiagnostics,
+            onOpenPasswordVault = onNavigatePasswordVault,
             onDismiss = { showSiteSecuritySheet = false }
         )
     }
@@ -803,6 +806,7 @@ fun BrowserShellScreen(
                 viewModel.resetSiteSettingsForActiveTab()
             },
             onOpenDiagnostics = viewModel::openPageDiagnostics,
+            onOpenPasswordVault = onNavigatePasswordVault,
             onDismiss = { showSiteSettingsSheet = false }
         )
     }

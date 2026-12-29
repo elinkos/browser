@@ -14,6 +14,7 @@ import com.example.ui.screens.AiSettingsScreen
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.PasswordVaultScreen
 import com.example.ui.screens.PermissionsScreen
 import com.example.ui.screens.QrScannerScreen
 import com.example.ui.screens.ReadingListScreen
@@ -39,6 +40,7 @@ import kotlinx.serialization.Serializable
 @Serializable object RoutePermissions
 @Serializable object RouteAdBlock
 @Serializable object RouteQrScanner
+@Serializable object RoutePasswordVault
 
 @Composable
 fun AppNavHost(
@@ -69,7 +71,8 @@ fun AppNavHost(
                 onNavigateUserscripts = { navController.navigate(RouteUserscripts) },
                 onNavigateSettings = { navController.navigate(RouteSettings) },
                 onNavigateAdBlock = { navController.navigate(RouteAdBlock) },
-                onNavigateScanQr = { navController.navigate(RouteQrScanner) }
+                onNavigateScanQr = { navController.navigate(RouteQrScanner) },
+                onNavigatePasswordVault = { navController.navigate(RoutePasswordVault) }
             )
         }
         composable<RouteTabs> {
@@ -126,6 +129,7 @@ fun AppNavHost(
                 onOpenAdBlock = { navController.navigate(RouteAdBlock) },
                 onOpenPermissions = { navController.navigate(RoutePermissions) },
                 onOpenSync = { navController.navigate(RouteSync) },
+                onOpenPasswordVault = { navController.navigate(RoutePasswordVault) },
                 onRequestDefaultBrowser = onRequestDefaultBrowser
             )
         }
@@ -159,6 +163,12 @@ fun AppNavHost(
                 onResultUrl = { url -> viewModel.createNewTab(url, select = true) },
                 onResultSearch = { q -> viewModel.submitAddressInput(q, forceSearch = true) },
                 onShowBanner = { msg -> viewModel.showBanner(msg) }
+            )
+        }
+        composable<RoutePasswordVault> {
+            PasswordVaultScreen(
+                viewModel = viewModel,
+                onBack = { navController.popBackStack() }
             )
         }
     }

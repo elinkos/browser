@@ -196,6 +196,11 @@ class MainActivity : ComponentActivity() {
         viewModel.checkClipboardOnResume(this)
     }
 
+    override fun onStop() {
+        viewModel.saveStateOnBackground()
+        super.onStop()
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && viewModel.uiState.value.fullscreenView != null) {

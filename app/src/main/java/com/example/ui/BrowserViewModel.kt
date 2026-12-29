@@ -155,6 +155,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private val activeTabPrefs by lazy {
+        application.getSharedPreferences("csci_active_tabs", Context.MODE_PRIVATE)
+    }
+
+    private fun saveActiveTabId(spaceId: String, tabId: String) {
+        activeTabPrefs.edit().putString("active_$spaceId", tabId).apply()
+    }
+
+    private fun loadSavedActiveTabId(spaceId: String): String? {
+        return activeTabPrefs.getString("active_$spaceId", null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveStateOnBackground() {
+        val spaceId = spacesState.value.activeSpaceId
+        activeTabPerSpace[spaceId]?.let { saveActiveTabId(spaceId, it) }
+        persistCurrentSpaceTabs()
+        runCatching { runtime.webRegistry.saveAllStates() }
+    }
+
     private suspend fun restoreTabsForSpace(spaceId: String) {
         val existing = allSpaceTabs[spaceId]
         if (existing != null && existing.isNotEmpty()) {
@@ -181,7 +200,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         allSpaceTabs[spaceId] = restored
-        activeTabPerSpace[spaceId] = restored.first().id
+        val savedActiveId = loadSavedActiveTabId(spaceId)
+        activeTabPerSpace[spaceId] = savedActiveId?.takeIf { id -> restored.any { it.id == id } }
+            ?: restored.lastOrNull { !it.isHome }?.id
+            ?: restored.first().id
         publishSpaceTabs(spaceId)
     }
 
@@ -191,6 +213,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val activeId = activeTabPerSpace[spaceId]?.takeIf { id -> list.any { it.id == id } }
             ?: list.firstOrNull()?.id.orEmpty()
         activeTabPerSpace[spaceId] = activeId
+        saveActiveTabId(spaceId, activeId)
         runtime.currentActiveTabId = activeId
         val activeTab = list.find { it.id == activeId }
         val switchedTab = prevActiveId != activeId
@@ -298,6 +321,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun selectTab(tabId: String) {
         val spaceId = spacesState.value.activeSpaceId
         activeTabPerSpace[spaceId] = tabId
+        saveActiveTabId(spaceId, tabId)
         publishSpaceTabs(spaceId)
     }
 
@@ -309,6 +333,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val nextIdx = (currentIdx + delta).coerceIn(0, list.lastIndex)
         if (nextIdx == currentIdx) return false
         activeTabPerSpace[spaceId] = list[nextIdx].id
+        saveActiveTabId(spaceId, list[nextIdx].id)
         publishSpaceTabs(spaceId)
         return true
     }
@@ -419,7 +444,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             listener = this,
             uiContext = uiContext
         )
-        if (!tab.isHome && tab.url.isNotBlank() && wv.url.isNullOrBlank()) {
+        val wasRestored = runtime.webRegistry.consumeRestoredFlag(tab.id)
+        if (!wasRestored && !tab.isHome && tab.url.isNotBlank() && wv.url.isNullOrBlank()) {
             runtime.webRegistry.loadUrlWithSpaceHeaders(wv, tab.url, space)
         }
         return wv
@@ -2072,17 +2098,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun applyVaultAutofill() {
-        val offer = _uiState.value.vaultAutofillOffer ?: return
-        _uiState.update { it.copy(vaultAutofillOffer = null) }
-        val cred = savedCredentials.value.find { it.id == offer.credentialId } ?: return
+    fun applyCredentialDirectly(cred: com.example.data.repository.SavedCredential): Boolean {
         val plainPass = cred.decryptedPassword()
         if (plainPass.isEmpty()) {
             showBanner("无法解密该条密码（密钥可能已变更），请删除后重新保存")
-            return
+            return false
         }
-        val tab = _uiState.value.activeTab ?: return
-        val wv = runtime.webRegistry.getExisting(tab.id) ?: return
+        val tab = _uiState.value.activeTab ?: return false
+        if (tab.isHome) {
+            showBanner("请先打开需要登录的网页")
+            return false
+        }
+        val wv = runtime.webRegistry.getExisting(tab.id) ?: return false
         val uJson = org.json.JSONObject.quote(cred.username)
         val pJson = org.json.JSONObject.quote(plainPass)
         wv.evaluateJavascript(
@@ -2136,7 +2163,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             """.trimIndent(),
             null
         )
-        showBanner("已填入保存的账号密码")
+        showBanner("已向当前网页填入 ${cred.username.ifBlank { cred.host }} 的账号密码")
+        return true
+    }
+
+    fun applyVaultAutofill() {
+        val offer = _uiState.value.vaultAutofillOffer ?: return
+        _uiState.update { it.copy(vaultAutofillOffer = null) }
+        val cred = savedCredentials.value.find { it.id == offer.credentialId } ?: return
+        applyCredentialDirectly(cred)
     }
 
     fun dismissVaultAutofillOffer() {

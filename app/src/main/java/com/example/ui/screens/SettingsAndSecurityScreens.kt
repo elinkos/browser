@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -115,6 +116,7 @@ fun SettingsScreen(
     onOpenAdBlock: () -> Unit,
     onOpenPermissions: () -> Unit,
     onOpenSync: () -> Unit,
+    onOpenPasswordVault: () -> Unit = {},
     onRequestDefaultBrowser: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -224,6 +226,15 @@ fun SettingsScreen(
                             trailingText = settings.customHomepage.ifBlank { "内置主页" },
                             leadingIcon = Icons.Default.Public,
                             onClick = { showHomepageDialog = true }
+                        )
+                    }
+                    if (!isSearching) {
+                        SettingsItem(
+                            title = "密码箱（内置 + 外部自动填充）",
+                            subtitle = if (settings.passwordVaultEnabled) "内置已开启 · 已保存 ${savedCredentials.size} 条" else "管理账号密码或接入 Bitwarden / 系统自动填充",
+                            trailingText = "${savedCredentials.size} 条",
+                            leadingIcon = Icons.Default.VpnKey,
+                            onClick = onOpenPasswordVault
                         )
                     }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && matchesSearch("默认浏览器", "default browser")) {
@@ -430,18 +441,13 @@ fun SettingsScreen(
                     if (matchesSearch("广告与内容过滤", "ABP", "广告拦截", "adblock")) {
                         SettingsItem(title = stringResource(R.string.settings_adblock), leadingIcon = Icons.Default.Shield, onClick = onOpenAdBlock)
                     }
-                    if (matchesSearch("密码", "保险箱", "保存密码", "自动填充", "vault")) {
-                        SettingsSwitchItem(
-                            title = "内置本地密码保险箱",
-                            subtitle = "默认关闭；开启后使用 Android Keystore 加密保存并提示一键填入",
-                            checked = settings.passwordVaultEnabled,
-                            onCheckedChange = { c -> viewModel.setPasswordVaultEnabled(c) }
-                        )
+                    if (matchesSearch("密码", "保险箱", "保存密码", "自动填充", "bitwarden", "vault")) {
                         SettingsItem(
-                            title = "管理已保存密码",
+                            title = "密码箱（内置 + 外部自动填充）",
+                            subtitle = if (settings.passwordVaultEnabled) "内置已开启 · 已保存 ${savedCredentials.size} 条" else "点此管理内置密码箱或接入 Bitwarden / 系统自动填充",
                             trailingText = "${savedCredentials.size} 条",
-                            leadingIcon = Icons.Default.Security,
-                            onClick = { showVaultDialog = true }
+                            leadingIcon = Icons.Default.VpnKey,
+                            onClick = onOpenPasswordVault
                         )
                     }
                     if (matchesSearch("站点权限", "相机", "定位", "麦克风", "permission")) {

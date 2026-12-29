@@ -101,6 +101,7 @@ class WebRuntimeRegistry(
     private val liveViews = LinkedHashMap<String, AiSelectionWebView>(8, 0.75f, true)
     private val tabMeta = HashMap<String, TabRuntimeMeta>()
     private val appliedSettingsSignature = java.util.concurrent.ConcurrentHashMap<WebView, String>()
+    private val restoredTabIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val consoleLogs = HashMap<String, ArrayDeque<String>>()
     @Volatile private var activityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
 
@@ -108,12 +109,28 @@ class WebRuntimeRegistry(
         activityRef = java.lang.ref.WeakReference(activity)
     }
 
+    fun saveAllStates() {
+        val snapshot = synchronized(lock) {
+            liveViews.entries.mapNotNull { (id, wv) ->
+                val meta = tabMeta[id]
+                if (meta != null && !meta.isIncognito) Triple(id, wv, meta.currentUrl) else null
+            }
+        }
+        snapshot.forEach { (id, wv, url) ->
+            if (url.isNotBlank() && !url.startsWith("about:")) {
+                runCatching { stateStore.saveState(id, wv) }
+                runCatching { stateStore.saveThumbnail(id, wv) }
+            }
+        }
+    }
+
     fun detachActivity(activity: android.app.Activity, isFinishing: Boolean) {
         if (activityRef?.get() === activity) {
             activityRef = null
         }
         if (isFinishing) {
-            // Destroy live WebViews bound to the finishing Activity so reopening the app never hits BadTokenException!
+            // Persist active WebView state & thumbnails BEFORE destroying views so reopening restores exact pages!
+            saveAllStates()
             val toDestroy = synchronized(lock) {
                 val entries = liveViews.entries.map { it.key to it.value }
                 liveViews.clear()
@@ -313,10 +330,17 @@ class WebRuntimeRegistry(
                 seedHex = space?.seedHex.orEmpty(),
                 desktopMode = desktopMode
             )
-            stateStore.restoreState(tabId, webView)
+            val restored = stateStore.restoreState(tabId, webView)
+            if (restored) {
+                restoredTabIds.add(tabId)
+            } else {
+                restoredTabIds.remove(tabId)
+            }
             return webView
         }
     }
+
+    fun consumeRestoredFlag(tabId: String): Boolean = restoredTabIds.remove(tabId)
 
     fun getExisting(tabId: String): AiSelectionWebView? = synchronized(lock) { liveViews[tabId] }
 
