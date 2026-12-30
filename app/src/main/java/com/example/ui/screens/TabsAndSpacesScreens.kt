@@ -215,7 +215,13 @@ fun TabsScreen(
             ) {
                 items(filteredTabs, key = { it.id }) { tab ->
                     val thumb by produceState<android.graphics.Bitmap?>(initialValue = null, tab.id, tab.isIncognito, tab.isHome) {
-                        value = if (!tab.isIncognito && !tab.isHome) viewModel.loadTabThumbnail(tab.id) else null
+                        if (!tab.isIncognito && !tab.isHome) {
+                            // Small debounce avoids decoding JPEGs for cards flung rapidly past the viewport!
+                            kotlinx.coroutines.delay(60)
+                            value = viewModel.loadTabThumbnail(tab.id)
+                        } else {
+                            value = null
+                        }
                     }
                     TabGridCard(
                         tab = tab,

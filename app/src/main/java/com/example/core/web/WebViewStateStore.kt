@@ -23,8 +23,8 @@ class WebViewStateStore(private val context: Context) {
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // Tiny bounded LRU cache (~1 MB) so TabsScreen never re-decodes JPEGs while scrolling!
-    private val thumbCache = object : LruCache<String, Bitmap>(16) {
+    // Tiny bounded LRU cache (~1.2 MB) so TabsScreen never re-decodes JPEGs while scrolling!
+    private val thumbCache = object : LruCache<String, Bitmap>(24) {
         override fun entryRemoved(evicted: Boolean, key: String, oldValue: Bitmap, newValue: Bitmap?) {
             // Do not manually recycle because Compose Image may still hold a reference briefly
         }
@@ -147,6 +147,34 @@ class WebViewStateStore(private val context: Context) {
         thumbCache.evictAll()
         runCatching { stateDir.listFiles()?.forEach { it.delete() } }
         runCatching { thumbDir.listFiles()?.forEach { it.delete() } }
+    }
+
+    /**
+     * Prevents unbounded cache growth when users open hundreds of tabs over time.
+     * Deletes orphaned files not in `liveTabIds` and caps both dirs to the most recent `maxFiles`.
+     */
+    fun pruneOldFiles(keepTabIds: Set<String>, maxFiles: Int = 40) {
+        ioScope.launch {
+            listOf(stateDir to ".bundle", thumbDir to ".jpg").forEach { (dir, ext) ->
+                runCatching {
+                    val files = dir.listFiles()?.filter { it.isFile }.orEmpty()
+                    val survivors = mutableListOf<File>()
+                    for (f in files) {
+                        val id = f.name.removeSuffix(ext)
+                        if (keepTabIds.isNotEmpty() && id !in keepTabIds) {
+                            f.delete()
+                        } else {
+                            survivors.add(f)
+                        }
+                    }
+                    if (survivors.size > maxFiles) {
+                        survivors.sortedByDescending { it.lastModified() }
+                            .drop(maxFiles)
+                            .forEach { it.delete() }
+                    }
+                }
+            }
+        }
     }
 
     companion object {

@@ -129,6 +129,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private var suggestionJob: Job? = null
     private var aiStreamJob: Job? = null
     private var translationJob: Job? = null
+    private var persistTabsJob: Job? = null
     private var tts: TextToSpeech? = null
 
     init {
@@ -169,9 +170,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun saveStateOnBackground() {
         val spaceId = spacesState.value.activeSpaceId
-        activeTabPerSpace[spaceId]?.let { saveActiveTabId(spaceId, it) }
-        persistCurrentSpaceTabs()
-        runCatching { runtime.webRegistry.saveAllStates() }
+        val activeId = activeTabPerSpace[spaceId]
+        activeId?.let { saveActiveTabId(spaceId, it) }
+        persistCurrentSpaceTabs(immediate = true)
+        runCatching { runtime.webRegistry.saveAllStates(activeId) }
+        val keepIds = allSpaceTabs.values.flatten().map { it.id }.toSet()
+        runtime.stateStore.pruneOldFiles(keepIds, maxFiles = 40)
     }
 
     private suspend fun restoreTabsForSpace(spaceId: String) {
@@ -236,11 +240,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshBookmarkFlag(activeTab?.url.orEmpty())
     }
 
-    private fun persistCurrentSpaceTabs() {
+    private fun persistCurrentSpaceTabs(immediate: Boolean = false) {
         val spaceId = spacesState.value.activeSpaceId
-        val list = allSpaceTabs[spaceId].orEmpty().filterNot { it.isIncognito }
-        viewModelScope.launch {
-            val entities = list.mapIndexed { idx, tab ->
+        val entities = allSpaceTabs[spaceId].orEmpty()
+            .filterNot { it.isIncognito }
+            .mapIndexed { idx, tab ->
                 TabSessionEntity(
                     id = tab.id,
                     spaceId = spaceId,
@@ -253,6 +257,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     position = idx
                 )
             }
+        persistTabsJob?.cancel()
+        persistTabsJob = viewModelScope.launch {
+            if (!immediate) delay(250)
             runtime.tabSessionRepo.saveTabsForSpace(spaceId, entities)
         }
     }
@@ -1593,6 +1600,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onProgressChanged(tabId: String, progress: Int) {
+        val cur = findTab(tabId)?.progress ?: -1
+        if (cur == progress) return
+        // Throttle list copying & Compose diffs when 100+ tabs are open
+        if (progress < 100 && cur >= 0 && progress > cur && (progress - cur) < 5) return
         updateTab(tabId) { it.copy(progress = progress, isLoading = progress < 100) }
     }
 

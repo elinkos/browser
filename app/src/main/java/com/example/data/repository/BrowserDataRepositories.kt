@@ -268,8 +268,7 @@ class TabSessionRepository(
     suspend fun getTabsForSpace(spaceId: String): List<TabSessionEntity> = tabSessionDao.getTabsForSpace(spaceId)
 
     suspend fun saveTabsForSpace(spaceId: String, tabs: List<TabSessionEntity>) {
-        tabSessionDao.clearSpaceTabs(spaceId)
-        if (tabs.isNotEmpty()) tabSessionDao.upsertTabs(tabs)
+        tabSessionDao.replaceSpaceTabs(spaceId, tabs)
     }
 
     fun observeRecentlyClosed(spaceId: String): Flow<List<RecentlyClosedTabEntity>> =

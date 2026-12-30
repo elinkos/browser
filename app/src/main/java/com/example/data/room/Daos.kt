@@ -20,6 +20,12 @@ interface TabSessionDao {
 
     @Query("DELETE FROM tab_sessions WHERE id = :id")
     suspend fun deleteTab(id: String)
+
+    @Transaction
+    suspend fun replaceSpaceTabs(spaceId: String, tabs: List<TabSessionEntity>) {
+        clearSpaceTabs(spaceId)
+        if (tabs.isNotEmpty()) upsertTabs(tabs)
+    }
 }
 
 @Dao

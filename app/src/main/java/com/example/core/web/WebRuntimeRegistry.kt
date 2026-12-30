@@ -110,18 +110,20 @@ class WebRuntimeRegistry(
         activityRef = java.lang.ref.WeakReference(activity)
     }
 
-    fun saveAllStates() {
+    fun saveAllStates(activeTabId: String? = null) {
+        // Save active tab + at most 1 most-recently-used tab to keep onStop() fast (<100ms, zero ANR!)
         val snapshot = synchronized(lock) {
-            liveViews.entries.mapNotNull { (id, wv) ->
+            val ordered = liveViews.entries.toList().reversed()
+            ordered.mapNotNull { (id, wv) ->
                 val meta = tabMeta[id]
-                if (meta != null && !meta.isIncognito) Triple(id, wv, meta.currentUrl) else null
-            }
+                if (meta != null && !meta.isIncognito && meta.currentUrl.isNotBlank() && !meta.currentUrl.startsWith("about:")) {
+                    Triple(id, wv, id == activeTabId)
+                } else null
+            }.sortedByDescending { it.third }.take(2)
         }
-        snapshot.forEach { (id, wv, url) ->
-            if (url.isNotBlank() && !url.startsWith("about:")) {
-                runCatching { stateStore.saveState(id, wv) }
-                runCatching { stateStore.saveThumbnail(id, wv) }
-            }
+        snapshot.forEach { (id, wv, _) ->
+            runCatching { stateStore.saveState(id, wv) }
+            runCatching { stateStore.saveThumbnail(id, wv) }
         }
     }
 
