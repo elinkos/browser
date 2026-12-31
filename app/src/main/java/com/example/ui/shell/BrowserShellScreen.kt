@@ -3,14 +3,11 @@ package com.example.ui.shell
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Bitmap
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -92,7 +89,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -100,10 +96,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -1101,9 +1095,6 @@ private fun WebViewContainer(
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     var pullProgress by remember(tab.id) { mutableFloatStateOf(0f) }
-    val cachedThumbnail by produceState<Bitmap?>(initialValue = null, tab.id, tab.isIncognito) {
-        value = if (!tab.isIncognito) viewModel.loadTabThumbnail(tab.id) else null
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
@@ -1165,21 +1156,6 @@ private fun WebViewContainer(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = cachedThumbnail != null && tab.isLoading && tab.progress < 40,
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            cachedThumbnail?.let { bmp ->
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
             }
         }
 
