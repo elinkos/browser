@@ -751,6 +751,7 @@ fun BrowserShellScreen(
 
     ui.pendingSavePassword?.let { save ->
         var editableUser by remember(save.host, save.username, save.plainPassword) { mutableStateOf(save.username) }
+        var editablePass by remember(save.host, save.username, save.plainPassword) { mutableStateOf(save.plainPassword) }
         var showPassword by remember(save.host, save.username, save.plainPassword) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = viewModel::dismissSavePassword,
@@ -771,9 +772,8 @@ fun BrowserShellScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = save.plainPassword,
-                        onValueChange = {},
-                        readOnly = true,
+                        value = editablePass,
+                        onValueChange = { editablePass = it },
                         label = { Text("密码") },
                         singleLine = true,
                         visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -801,7 +801,10 @@ fun BrowserShellScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { viewModel.confirmSavePassword(editableUser) }) {
+                Button(
+                    enabled = editablePass.isNotEmpty(),
+                    onClick = { viewModel.confirmSavePassword(editableUser, editablePass) }
+                ) {
                     Text(if (save.isUpdate) "更新" else "保存")
                 }
             },
@@ -1260,7 +1263,14 @@ private fun WebViewContainer(
                 // Only re-attach/re-configure when tab actually changes; avoids stalling video playback on progress ticks!
                 if (host.tag != tab.id || host.childCount == 0) {
                     val targetWebView = viewModel.getOrCreateWebViewForTab(tab, context)
-                    targetWebView.onWebViewTouched = { focusManager.clearFocus() }
+                    targetWebView.onWebViewTouched = {
+                        // Only clear Compose focus when the address bar is actually being edited;
+                        // clearing unconditionally on every tap steals focus from HTML <input>/<textarea> and IME!
+                        if (viewModel.uiState.value.isAddressEditing) {
+                            focusManager.clearFocus()
+                            viewModel.setAddressEditing(false)
+                        }
+                    }
                     targetWebView.pullToRefreshListener = { progress, releaseTrigger ->
                         pullProgress = progress
                         if (releaseTrigger) {

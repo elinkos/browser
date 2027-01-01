@@ -1179,10 +1179,17 @@ class WebRuntimeRegistry(
                   return st.visibility !== 'hidden' && st.display !== 'none';
                 }
                 function isPasswordInput(el){
-                  return !!(el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password');
+                  if (!el || el.tagName !== 'INPUT') return false;
+                  var isPw = (el.type || '').toLowerCase() === 'password';
+                  if (isPw) {
+                    try { el.setAttribute('data-csci-pw', '1'); } catch (_) {}
+                    return true;
+                  }
+                  return el.getAttribute('data-csci-pw') === '1';
                 }
                 function isLoginUsernameInput(el){
                   if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return false;
+                  if (el.getAttribute('data-csci-pw') === '1') return false;
                   var type = (el.type || 'text').toLowerCase();
                   if (type !== 'text' && type !== 'email' && type !== 'tel' && type !== '') return false;
                   var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
@@ -1223,9 +1230,14 @@ class WebRuntimeRegistry(
                   return null;
                 }
                 function findActivePassword(scope){
-                  var pws = queryAllDeep('input[type="password"]', scope);
+                  var pws = queryAllDeep('input[type="password"],input[data-csci-pw="1"]', scope);
                   for (var i = 0; i < pws.length; i++){
-                    if (isVisible(pws[i]) && !pws[i].disabled && !pws[i].readOnly) return pws[i];
+                    if (isVisible(pws[i]) && !pws[i].disabled && !pws[i].readOnly) {
+                      if ((pws[i].type || '').toLowerCase() === 'password') {
+                        try { pws[i].setAttribute('data-csci-pw', '1'); } catch (_) {}
+                      }
+                      return pws[i];
+                    }
                   }
                   return pws.length ? pws[0] : null;
                 }
@@ -1363,11 +1375,14 @@ class WebRuntimeRegistry(
                   var btn = t.closest ? t.closest('button,input[type="submit"],input[type="button"],[role="button"],a[class*="login" i],a[class*="submit" i],div[class*="login" i],div[class*="submit" i],div[class*="btn" i]') : null;
                   if (!btn) return;
                   var label = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '')).trim().toLowerCase();
+                  var aria = (btn.getAttribute('aria-label') || '').toLowerCase();
                   if (label.length > 40) return;
-                  if (/show|hide|eye|reveal|visibility|toggle|cancel|close|reset|forgot|captcha|显示|隐藏|切换|查看|取消|关闭|重置|忘记|验证码/.test(label)) return;
-                  var isSubmitText = /sign\s*in|log\s*in|login|signin|submit|continue|next|verify|confirm|done|go|登录|登陆|登入|提交|注册|继续|下一步|确定|确认|进入|验证|完成/.test(label);
-                  var inPwForm = !!(btn.form && btn.form.querySelector('input[type="password"]'));
-                  if (btn.type === 'submit' || isSubmitText || (inPwForm && btn.tagName === 'BUTTON')) {
+                  if (/show|hide|eye|reveal|visibility|toggle|clear|delete|cancel|close|reset|forgot|captcha|terms|privacy|sms|code|显示|隐藏|切换|查看|清除|清空|删除|取消|关闭|重置|忘记|验证码|协议|隐私|条款|获取/.test(label + ' ' + aria)) return;
+                  var btnType = (btn.getAttribute('type') || '').toLowerCase();
+                  if (btn.tagName === 'BUTTON' && btnType === 'button' && !/sign\s*in|log\s*in|login|signin|submit|continue|next|verify|confirm|done|go|ok|登录|登陆|登入|提交|注册|继续|下一步|确定|确认|进入|验证|完成/.test(label)) return;
+                  var isSubmitText = label.length > 0 && /sign\s*in|log\s*in|login|signin|submit|continue|next|verify|confirm|done|go|登录|登陆|登入|提交|注册|继续|下一步|确定|确认|进入|验证|完成/.test(label);
+                  var isImplicitFormSubmit = !!(btn.tagName === 'BUTTON' && btnType === '' && btn.form && btn.form.querySelector('input[type="password"],input[data-csci-pw="1"]') && label.length > 0);
+                  if (btnType === 'submit' || isSubmitText || isImplicitFormSubmit) {
                     reportCred(btn.form || document);
                   }
                 }, true);

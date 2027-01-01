@@ -50,7 +50,7 @@ class AiSelectionWebView(
                 MotionEvent.ACTION_DOWN -> {
                     onWebViewTouched?.invoke()
                     if (!hasFocus()) {
-                        requestFocus()
+                        requestFocusFromTouch()
                     }
                     if (pullToRefreshListener != null && scrollY == 0 && !canScrollVertically(-1)) {
                         pullStartX = event.x

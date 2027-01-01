@@ -2132,7 +2132,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val sig = "$cleanHost|$cleanUser|$password"
         if (sig in dismissedSaveSigs) return
         val exact = savedCredentials.value.find {
-            it.host.equals(cleanHost, true) && it.username == cleanUser && it.decryptedPassword() == password
+            vaultHostsMatch(it.host, cleanHost) && it.username.equals(cleanUser, ignoreCase = true) && it.decryptedPassword() == password
         }
         if (exact != null) return
         val isUpdate = savedCredentials.value.any {
@@ -2146,12 +2146,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun confirmSavePassword(usernameOverride: String? = null) {
+    fun confirmSavePassword(usernameOverride: String? = null, passwordOverride: String? = null) {
         val pending = _uiState.value.pendingSavePassword ?: return
         val finalUser = (usernameOverride ?: pending.username).trim()
+        val finalPass = passwordOverride?.takeIf { it.isNotEmpty() } ?: pending.plainPassword
         _uiState.update { it.copy(pendingSavePassword = null) }
         viewModelScope.launch {
-            runtime.passwordVaultRepo.saveCredential(pending.host, finalUser, pending.plainPassword)
+            runtime.passwordVaultRepo.saveCredential(pending.host, finalUser, finalPass)
             showBanner(if (pending.isUpdate) "已更新 ${pending.host} 的保存密码" else "已加密保存到内置密码保险箱")
         }
     }
@@ -2185,7 +2186,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     matchCount = matches.size,
                     matchIds = matches.map { m -> m.id },
                     items = items,
-                    showPicker = userInitiated && matches.size > 1
+                    // Never hijack focus with a modal dialog while the user is tapping an input;
+                    // show the non-blocking floating bar instead and open the picker on tap!
+                    showPicker = false
                 )
             )
         }
@@ -2255,9 +2258,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                   el.value = val;
                 }
+                if (el._valueTracker && typeof el._valueTracker.setValue === 'function') {
+                  try { el._valueTracker.setValue(''); } catch (_) {}
+                }
                 el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
                 el.dispatchEvent(new Event('change', {bubbles:true, composed:true}));
-                el.dispatchEvent(new Event('blur', {bubbles:true, composed:true}));
               }
               function collectRoots(){
                 var roots = [document];
@@ -2293,7 +2298,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 var r = el.getBoundingClientRect();
                 return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
               }
-              var pws = queryAllDeep('input[type="password"]');
+              var pws = queryAllDeep('input[type="password"],input[data-csci-pw="1"]');
               var pw = null;
               for (var i = 0; i < pws.length; i++){ if (isVisible(pws[i]) && !pws[i].disabled && !pws[i].readOnly) { pw = pws[i]; break; } }
               if (!pw && pws.length) pw = pws[0];
@@ -2321,6 +2326,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 var list = queryAllDeep(userSelectors[s], root);
                 for (var j = 0; j < list.length; j++){
                   var cand = list[j];
+                  if (cand.getAttribute('data-csci-pw') === '1') continue;
                   var h = ((cand.name || '') + ' ' + (cand.id || '') + ' ' + (cand.placeholder || '')).toLowerCase();
                   if (/search|query|captcha|otp|sms|搜索|验证码/.test(h)) continue;
                   if (isVisible(cand) && !cand.disabled && !cand.readOnly) { uEl = cand; break; }
