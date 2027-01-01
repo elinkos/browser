@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.cscibrowser.kxmzpq"
     minSdk = 24
     targetSdk = 37
-    versionCode = 27
-    versionName = "3.6"
+    versionCode = 28
+    versionName = "3.7"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

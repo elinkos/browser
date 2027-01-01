@@ -599,14 +599,15 @@ fun BrowserBottomToolBar(
     onTabs: () -> Unit,
     onTabsLongPress: () -> Unit,
     onMenu: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyNavBarPadding: Boolean = true
 ) {
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainer,
         tonalElevation = 2.dp,
         modifier = modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.navigationBarsPadding()) {
+        Column(modifier = if (applyNavBarPadding) Modifier.navigationBarsPadding() else Modifier) {
             HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
             Row(
                 modifier = Modifier

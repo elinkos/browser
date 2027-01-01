@@ -28,12 +28,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -101,6 +104,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -170,6 +174,41 @@ fun BrowserShellScreen(
     var showAddShortcutDialog by remember { mutableStateOf(false) }
 
     val activeTab = ui.activeTab
+    val density = LocalDensity.current
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isImeVisible = imeBottomPx > 0
+
+    // When the soft keyboard opens while typing inside a webpage (not the address bar),
+    // scroll the focused HTML input into view so older WebViews / fixed modals never stay hidden behind IME.
+    LaunchedEffect(isImeVisible, imeBottomPx, activeTab?.id, ui.isAddressEditing) {
+        if (isImeVisible && !ui.isAddressEditing && activeTab != null && !activeTab.isHome) {
+            kotlinx.coroutines.delay(140L)
+            viewModel.runtime.webRegistry.getExisting(activeTab.id)?.evaluateJavascript(
+                """
+                (function(){
+                  try {
+                    var el = document.activeElement;
+                    while (el && el.shadowRoot && el.shadowRoot.activeElement) {
+                      el = el.shadowRoot.activeElement;
+                    }
+                    if (!el) return;
+                    var tag = (el.tagName || '').toUpperCase();
+                    if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !el.isContentEditable) return;
+                    var r = el.getBoundingClientRect();
+                    if (r.bottom > window.innerHeight - 28 || r.top < 16) {
+                      try {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+                      } catch (_) {
+                        el.scrollIntoView(false);
+                      }
+                    }
+                  } catch (_) {}
+                })();
+                """.trimIndent(),
+                null
+            )
+        }
+    }
 
     LaunchedEffect(ui.statusBannerMessage) {
         val msg = ui.statusBannerMessage
@@ -262,23 +301,32 @@ fun BrowserShellScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            Column(modifier = Modifier.imePadding()) {
-                if (settings.bottomAddressBar) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            ) {
+                // Hide redundant chrome while the keyboard is open for webpage inputs,
+                // giving forms/passwords ~120dp+ extra room above the IME and avoiding double nav-bar insets.
+                if (settings.bottomAddressBar && (!isImeVisible || ui.isAddressEditing)) {
                     addressBarComposable()
                 }
-                BrowserBottomToolBar(
-                    canGoBack = activeTab?.canGoBack ?: false,
-                    canGoForward = activeTab?.canGoForward ?: false,
-                    isHome = activeTab?.isHome ?: true,
-                    tabCount = ui.tabs.size,
-                    onBack = viewModel::goBack,
-                    onBackLongPress = onNavigateHistory,
-                    onHome = viewModel::goHome,
-                    onForward = viewModel::goForward,
-                    onTabs = onNavigateTabs,
-                    onTabsLongPress = { viewModel.createNewTab() },
-                    onMenu = { showMenuSheet = true }
-                )
+                if (!isImeVisible) {
+                    BrowserBottomToolBar(
+                        canGoBack = activeTab?.canGoBack ?: false,
+                        canGoForward = activeTab?.canGoForward ?: false,
+                        isHome = activeTab?.isHome ?: true,
+                        tabCount = ui.tabs.size,
+                        onBack = viewModel::goBack,
+                        onBackLongPress = onNavigateHistory,
+                        onHome = viewModel::goHome,
+                        onForward = viewModel::goForward,
+                        onTabs = onNavigateTabs,
+                        onTabsLongPress = { viewModel.createNewTab() },
+                        onMenu = { showMenuSheet = true },
+                        applyNavBarPadding = false
+                    )
+                }
             }
         }
     ) { innerPadding ->
