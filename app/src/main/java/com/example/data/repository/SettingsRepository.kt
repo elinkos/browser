@@ -36,7 +36,8 @@ data class BrowserSettings(
     val externalAppLaunchMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK,
     val mediaSnifferEnabled: Boolean = false,
     val archiveBookmarkBody: Boolean = false,
-    val passwordVaultEnabled: Boolean = false,
+    val passwordVaultEnabled: Boolean = true,
+    val passwordNeverSaveHosts: Set<String> = emptySet(),
     val downloadThreadCount: Int = 4,
     val downloadWifiOnly: Boolean = false,
     val appIconStyle: String = "jade",
@@ -80,6 +81,7 @@ class SettingsRepository(private val context: Context) {
         val MEDIA_SNIFFER_ENABLED = booleanPreferencesKey("media_sniffer_enabled")
         val ARCHIVE_BOOKMARK_BODY = booleanPreferencesKey("archive_bookmark_body")
         val PASSWORD_VAULT_ENABLED = booleanPreferencesKey("password_vault_enabled")
+        val PASSWORD_NEVER_SAVE_HOSTS = stringPreferencesKey("password_never_save_hosts")
         val DOWNLOAD_THREAD_COUNT = intPreferencesKey("download_thread_count")
         val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
         val APP_ICON_STYLE = stringPreferencesKey("app_icon_style")
@@ -102,14 +104,20 @@ class SettingsRepository(private val context: Context) {
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }
 
-    val settings: Flow<BrowserSettings> = context.settingsDataStore.data.map { prefs ->
+    private fun decodeSettings(prefs: Preferences): BrowserSettings {
         val customEnginesRaw = prefs[Keys.CUSTOM_ENGINES]
         val customEngines = if (customEnginesRaw.isNullOrBlank()) {
             emptyList()
         } else {
             runCatching { json.decodeFromString<List<SearchEngine>>(customEnginesRaw) }.getOrDefault(emptyList())
         }
-        BrowserSettings(
+        val neverSaveRaw = prefs[Keys.PASSWORD_NEVER_SAVE_HOSTS]
+        val neverSaveHosts = if (neverSaveRaw.isNullOrBlank()) {
+            emptySet()
+        } else {
+            runCatching { json.decodeFromString<List<String>>(neverSaveRaw).toSet() }.getOrDefault(emptySet())
+        }
+        return BrowserSettings(
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             themeAccent = ThemeAccent.fromId(prefs[Keys.THEME_ACCENT]),
             searchEngineId = prefs[Keys.SEARCH_ENGINE_ID] ?: "bing",
@@ -122,7 +130,8 @@ class SettingsRepository(private val context: Context) {
             externalAppLaunchMode = ExternalAppLaunchMode.fromId(prefs[Keys.EXTERNAL_APP_LAUNCH_MODE]),
             mediaSnifferEnabled = prefs[Keys.MEDIA_SNIFFER_ENABLED] ?: false,
             archiveBookmarkBody = prefs[Keys.ARCHIVE_BOOKMARK_BODY] ?: false,
-            passwordVaultEnabled = prefs[Keys.PASSWORD_VAULT_ENABLED] ?: false,
+            passwordVaultEnabled = prefs[Keys.PASSWORD_VAULT_ENABLED] ?: true,
+            passwordNeverSaveHosts = neverSaveHosts,
             downloadThreadCount = (prefs[Keys.DOWNLOAD_THREAD_COUNT] ?: 4).coerceIn(1, 8),
             downloadWifiOnly = prefs[Keys.DOWNLOAD_WIFI_ONLY] ?: false,
             appIconStyle = prefs[Keys.APP_ICON_STYLE] ?: "jade",
@@ -146,6 +155,8 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
+    val settings: Flow<BrowserSettings> = context.settingsDataStore.data.map(::decodeSettings)
+
     suspend fun ensureDeviceId(): String {
         var resolved = ""
         context.settingsDataStore.edit { prefs ->
@@ -163,35 +174,7 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun update(transform: (BrowserSettings) -> BrowserSettings) {
         context.settingsDataStore.edit { prefs ->
-            val current = BrowserSettings(
-                themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
-                themeAccent = ThemeAccent.fromId(prefs[Keys.THEME_ACCENT]),
-                searchEngineId = prefs[Keys.SEARCH_ENGINE_ID] ?: "bing",
-                customSearchEngines = prefs[Keys.CUSTOM_ENGINES]?.let {
-                    runCatching { json.decodeFromString<List<SearchEngine>>(it) }.getOrDefault(emptyList())
-                } ?: emptyList(),
-                customHomepage = prefs[Keys.CUSTOM_HOMEPAGE] ?: "",
-                bottomAddressBar = prefs[Keys.BOTTOM_ADDRESS_BAR] ?: true,
-                forceDarkWeb = prefs[Keys.FORCE_DARK_WEB] ?: false,
-                autoplayAllowed = prefs[Keys.AUTOPLAY_ALLOWED] ?: false,
-                fullscreenOrientation = FullscreenOrientation.fromId(prefs[Keys.FULLSCREEN_ORIENTATION]),
-                pageZoomPercent = (prefs[Keys.PAGE_ZOOM] ?: 100).coerceIn(50, 200),
-                edgeSwipeGestures = prefs[Keys.EDGE_GESTURES] ?: false,
-                lowMemoryMode = prefs[Keys.LOW_MEMORY] ?: false,
-                blockThirdPartyCookies = prefs[Keys.BLOCK_3P_COOKIES] ?: false,
-                clearCookiesOnIncognitoExit = prefs[Keys.CLEAR_COOKIES_INCOGNITO] ?: false,
-                httpsOnly = prefs[Keys.HTTPS_ONLY] ?: false,
-                safeBrowsingEnabled = prefs[Keys.SAFE_BROWSING] ?: true,
-                stripTrackingParamsOnShare = prefs[Keys.STRIP_TRACKING] ?: true,
-                clearCacheOnExit = prefs[Keys.CLEAR_CACHE_EXIT] ?: false,
-                hapticFeedbackEnabled = prefs[Keys.HAPTIC_FEEDBACK] ?: true,
-                globalUserAgentMode = GlobalUserAgentMode.fromId(prefs[Keys.GLOBAL_UA_MODE]),
-                customUserAgent = prefs[Keys.CUSTOM_UA] ?: "",
-                deviceId = prefs[Keys.DEVICE_ID] ?: "",
-                readerTheme = prefs[Keys.READER_THEME] ?: "paper",
-                readerFontSizeSp = (prefs[Keys.READER_FONT_SIZE] ?: 17).coerceIn(12, 28),
-                hasCompletedOnboarding = prefs[Keys.ONBOARDING_DONE] ?: false
-            )
+            val current = decodeSettings(prefs)
             val next = transform(current)
             prefs[Keys.THEME_MODE] = next.themeMode.id
             prefs[Keys.THEME_ACCENT] = next.themeAccent.id
@@ -206,6 +189,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.MEDIA_SNIFFER_ENABLED] = next.mediaSnifferEnabled
             prefs[Keys.ARCHIVE_BOOKMARK_BODY] = next.archiveBookmarkBody
             prefs[Keys.PASSWORD_VAULT_ENABLED] = next.passwordVaultEnabled
+            prefs[Keys.PASSWORD_NEVER_SAVE_HOSTS] = json.encodeToString(next.passwordNeverSaveHosts.sorted())
             prefs[Keys.DOWNLOAD_THREAD_COUNT] = next.downloadThreadCount.coerceIn(1, 8)
             prefs[Keys.DOWNLOAD_WIFI_ONLY] = next.downloadWifiOnly
             prefs[Keys.APP_ICON_STYLE] = next.appIconStyle

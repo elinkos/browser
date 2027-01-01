@@ -73,7 +73,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val runtime = (application as CsciApp).runtime
 
     val settings: StateFlow<BrowserSettings> = runtime.settingsRepo.settings
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), BrowserSettings())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
 
     val spacesState: StateFlow<SpacesState> = runtime.spaceRepo.state
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SpacesState())
@@ -125,6 +125,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val activeTabPerSpace = HashMap<String, String>()
     private val pendingSslHandlers = HashMap<String, SslErrorHandler>()
     private val translationCache = LinkedHashMap<String, Map<Int, String>>()
+    private val dismissedAutofillKeys = HashSet<String>()
+    private val dismissedSaveSigs = HashSet<String>()
     private var lastPromptedClipboard: String? = null
     private var suggestionJob: Job? = null
     private var aiStreamJob: Job? = null
@@ -1566,6 +1568,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onPageStarted(tabId: String, url: String) {
         pendingSslHandlers.remove(tabId)?.cancel()
+        val host = UrlUtils.extractHost(url).lowercase()
+        dismissedAutofillKeys.removeAll { it.startsWith("$tabId|") && !it.endsWith("|$host") }
         updateTab(tabId) { it.copy(url = url, isLoading = true, progress = 10, error = null) }
         if (tabId == _uiState.value.activeTabId) {
             translationJob?.cancel()
@@ -2060,6 +2064,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setPasswordVaultEnabled(enabled: Boolean) {
+        runtime.webRegistry.setPasswordVaultEnabled(enabled)
         viewModelScope.launch {
             runtime.settingsRepo.update { it.copy(passwordVaultEnabled = enabled) }
         }
@@ -2071,6 +2076,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
         } else {
             _uiState.update { it.copy(vaultAutofillOffer = null, pendingSavePassword = null) }
+        }
+    }
+
+    fun neverSavePasswordForHost(host: String) {
+        val clean = host.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return
+        _uiState.update { it.copy(pendingSavePassword = null) }
+        viewModelScope.launch {
+            runtime.settingsRepo.update { s ->
+                s.copy(passwordNeverSaveHosts = s.passwordNeverSaveHosts + clean)
+            }
+            showBanner("已将 $clean 加入不保存密码列表")
+        }
+    }
+
+    fun removeNeverSavePasswordHost(host: String) {
+        val clean = host.trim().lowercase().removePrefix("www.")
+        viewModelScope.launch {
+            runtime.settingsRepo.update { s ->
+                s.copy(passwordNeverSaveHosts = s.passwordNeverSaveHosts - clean)
+            }
+            showBanner("已恢复 $clean 的密码保存提示")
         }
     }
 
@@ -2100,36 +2127,55 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (tab?.isIncognito == true) return
         val cleanHost = host.trim().lowercase()
         if (cleanHost.isBlank() || password.isEmpty()) return
-        val existing = savedCredentials.value.find {
-            it.host.equals(cleanHost, true) && it.username == username && it.decryptedPassword() == password
+        if (settings.value.passwordNeverSaveHosts.any { vaultHostsMatch(it, cleanHost) }) return
+        val cleanUser = username.trim()
+        val sig = "$cleanHost|$cleanUser|$password"
+        if (sig in dismissedSaveSigs) return
+        val exact = savedCredentials.value.find {
+            it.host.equals(cleanHost, true) && it.username == cleanUser && it.decryptedPassword() == password
         }
-        if (existing != null) return
+        if (exact != null) return
+        val isUpdate = savedCredentials.value.any {
+            vaultHostsMatch(it.host, cleanHost) && it.username.equals(cleanUser, ignoreCase = true)
+        }
         _uiState.update {
-            it.copy(pendingSavePassword = PendingSavePasswordPrompt(cleanHost, username, password))
+            it.copy(
+                vaultAutofillOffer = null,
+                pendingSavePassword = PendingSavePasswordPrompt(cleanHost, cleanUser, password, isUpdate = isUpdate)
+            )
         }
     }
 
-    fun confirmSavePassword() {
+    fun confirmSavePassword(usernameOverride: String? = null) {
         val pending = _uiState.value.pendingSavePassword ?: return
+        val finalUser = (usernameOverride ?: pending.username).trim()
         _uiState.update { it.copy(pendingSavePassword = null) }
         viewModelScope.launch {
-            runtime.passwordVaultRepo.saveCredential(pending.host, pending.username, pending.plainPassword)
-            showBanner("已加密保存到内置密码保险箱")
+            runtime.passwordVaultRepo.saveCredential(pending.host, finalUser, pending.plainPassword)
+            showBanner(if (pending.isUpdate) "已更新 ${pending.host} 的保存密码" else "已加密保存到内置密码保险箱")
         }
     }
 
     fun dismissSavePassword() {
+        val pending = _uiState.value.pendingSavePassword
+        if (pending != null) {
+            dismissedSaveSigs.add("${pending.host}|${pending.username}|${pending.plainPassword}")
+        }
         _uiState.update { it.copy(pendingSavePassword = null) }
     }
 
-    override fun onPasswordFieldDetected(tabId: String, host: String) {
+    override fun onPasswordFieldDetected(tabId: String, host: String, userInitiated: Boolean) {
         if (!settings.value.passwordVaultEnabled) return
         if (tabId != _uiState.value.activeTabId) return
         val tab = findTab(tabId)
         if (tab?.isIncognito == true) return
-        val matches = savedCredentials.value.filter { vaultHostsMatch(it.host, host) }
+        val cleanHost = host.trim().lowercase()
+        val dismissKey = "$tabId|$cleanHost"
+        if (!userInitiated && dismissKey in dismissedAutofillKeys) return
+        val matches = savedCredentials.value.filter { vaultHostsMatch(it.host, cleanHost) }
         if (matches.isEmpty()) return
         val first = matches.first()
+        val items = matches.map { VaultOfferItem(it.id, it.host, it.username) }
         _uiState.update {
             it.copy(
                 vaultAutofillOffer = VaultAutofillOffer(
@@ -2137,10 +2183,32 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     username = first.username,
                     credentialId = first.id,
                     matchCount = matches.size,
-                    matchIds = matches.map { m -> m.id }
+                    matchIds = matches.map { m -> m.id },
+                    items = items,
+                    showPicker = userInitiated && matches.size > 1
                 )
             )
         }
+    }
+
+    fun openVaultAutofillPicker() {
+        _uiState.update { state ->
+            val offer = state.vaultAutofillOffer ?: return@update state
+            state.copy(vaultAutofillOffer = offer.copy(showPicker = true))
+        }
+    }
+
+    fun closeVaultAutofillPicker() {
+        _uiState.update { state ->
+            val offer = state.vaultAutofillOffer ?: return@update state
+            state.copy(vaultAutofillOffer = offer.copy(showPicker = false))
+        }
+    }
+
+    fun applyVaultAutofillById(credentialId: String) {
+        _uiState.update { it.copy(vaultAutofillOffer = null) }
+        val cred = savedCredentials.value.find { it.id == credentialId } ?: return
+        applyCredentialDirectly(cred)
     }
 
     fun cycleVaultAutofillOffer() {
@@ -2177,6 +2245,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         wv.evaluateJavascript(
             """
             (function(){
+              window.__csciJustFilledAt = Date.now();
               var nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
               function setNativeValue(el, val) {
                 if (!el) return;
@@ -2186,41 +2255,86 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 } else {
                   el.value = val;
                 }
-                el.dispatchEvent(new Event('input', {bubbles:true}));
-                el.dispatchEvent(new Event('change', {bubbles:true}));
+                el.dispatchEvent(new Event('input', {bubbles:true, composed:true}));
+                el.dispatchEvent(new Event('change', {bubbles:true, composed:true}));
+                el.dispatchEvent(new Event('blur', {bubbles:true, composed:true}));
+              }
+              function collectRoots(){
+                var roots = [document];
+                for (var i = 0; i < roots.length && roots.length < 20; i++) {
+                  var els;
+                  try { els = roots[i].querySelectorAll('*'); } catch (_) { continue; }
+                  for (var j = 0; j < els.length && roots.length < 20; j++) {
+                    if (els[j].shadowRoot) roots.push(els[j].shadowRoot);
+                  }
+                }
+                return roots;
+              }
+              function queryAllDeep(sel, scope){
+                var out = [];
+                if (scope && scope !== document && scope.querySelectorAll) {
+                  try {
+                    var sc = scope.querySelectorAll(sel);
+                    for (var s = 0; s < sc.length; s++) out.push(sc[s]);
+                  } catch (_) {}
+                  if (out.length) return out;
+                }
+                var roots = collectRoots();
+                for (var i = 0; i < roots.length; i++) {
+                  try {
+                    var list = roots[i].querySelectorAll(sel);
+                    for (var j = 0; j < list.length; j++) out.push(list[j]);
+                  } catch (_) {}
+                }
+                return out;
               }
               function isVisible(el){
                 if (!el) return false;
                 var r = el.getBoundingClientRect();
-                return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+                return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
               }
-              var pws = document.querySelectorAll('input[type="password"]');
+              var pws = queryAllDeep('input[type="password"]');
               var pw = null;
-              for (var i = 0; i < pws.length; i++){ if (isVisible(pws[i])) { pw = pws[i]; break; } }
+              for (var i = 0; i < pws.length; i++){ if (isVisible(pws[i]) && !pws[i].disabled && !pws[i].readOnly) { pw = pws[i]; break; } }
               if (!pw && pws.length) pw = pws[0];
               var uVal = $uJson;
               var pVal = $pJson;
               var root = (pw && pw.form) ? pw.form : document;
               var userSelectors = [
                 'input[autocomplete*="username" i]',
+                'input[autocomplete*="email" i]',
                 'input[type="email"]',
                 'input[name*="user" i]',
                 'input[name*="login" i]',
                 'input[name*="mail" i]',
                 'input[name*="phone" i]',
+                'input[name*="mobile" i]',
                 'input[name*="account" i]',
+                'input[id*="user" i]',
+                'input[id*="login" i]',
+                'input[id*="mail" i]',
                 'input[type="tel"]',
                 'input[type="text"]'
               ];
               var uEl = null;
               for (var s = 0; s < userSelectors.length && !uEl; s++){
-                var list = root.querySelectorAll(userSelectors[s]);
+                var list = queryAllDeep(userSelectors[s], root);
                 for (var j = 0; j < list.length; j++){
-                  if (isVisible(list[j]) && !list[j].disabled && !list[j].readOnly) { uEl = list[j]; break; }
+                  var cand = list[j];
+                  var h = ((cand.name || '') + ' ' + (cand.id || '') + ' ' + (cand.placeholder || '')).toLowerCase();
+                  if (/search|query|captcha|otp|sms|搜索|验证码/.test(h)) continue;
+                  if (isVisible(cand) && !cand.disabled && !cand.readOnly) { uEl = cand; break; }
                 }
               }
-              if (uEl && uVal) setNativeValue(uEl, uVal);
-              if (pw) setNativeValue(pw, pVal);
+              if (uEl && uVal) {
+                setNativeValue(uEl, uVal);
+                window.__csciLastUser = uVal;
+                window.__csciLastUserHost = location.hostname || '';
+              }
+              if (pw && isVisible(pw)) {
+                setNativeValue(pw, pVal);
+                window.__csciLastSavedSig = (location.hostname || '') + '|' + (uVal || '') + '|' + pVal;
+              }
             })();
             """.trimIndent(),
             null
@@ -2237,6 +2351,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissVaultAutofillOffer() {
+        val tabId = _uiState.value.activeTabId
+        val activeHost = UrlUtils.extractHost(_uiState.value.activeTab?.url.orEmpty()).lowercase()
+        val offerHost = _uiState.value.vaultAutofillOffer?.host?.lowercase().orEmpty()
+        if (activeHost.isNotBlank()) dismissedAutofillKeys.add("$tabId|$activeHost")
+        if (offerHost.isNotBlank()) dismissedAutofillKeys.add("$tabId|$offerHost")
         _uiState.update { it.copy(vaultAutofillOffer = null) }
     }
 

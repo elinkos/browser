@@ -102,7 +102,14 @@ data class PendingExternalAppRequest(
 data class PendingSavePasswordPrompt(
     val host: String,
     val username: String,
-    val plainPassword: String
+    val plainPassword: String,
+    val isUpdate: Boolean = false
+)
+
+data class VaultOfferItem(
+    val id: String,
+    val host: String,
+    val username: String
 )
 
 data class VaultAutofillOffer(
@@ -110,7 +117,9 @@ data class VaultAutofillOffer(
     val username: String,
     val credentialId: String,
     val matchCount: Int = 1,
-    val matchIds: List<String> = listOf(credentialId)
+    val matchIds: List<String> = listOf(credentialId),
+    val items: List<VaultOfferItem> = listOf(VaultOfferItem(credentialId, host, username)),
+    val showPicker: Boolean = false
 )
 
 data class AiSheetState(

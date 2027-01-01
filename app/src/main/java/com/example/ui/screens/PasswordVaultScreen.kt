@@ -224,11 +224,46 @@ fun PasswordVaultScreen(
                 SectionHeader("内置本地密码箱（Keystore 加密）")
                 SettingsSwitchItem(
                     title = "启用内置自动保存与提示填入",
-                    subtitle = "开启后登录网页会询问保存，访问已保存站点自动提示填入",
+                    subtitle = "默认开启；登录网页自动询问保存/更新，聚焦账号或密码框自动弹出选择填入（无痕模式不启用）",
                     checked = settings.passwordVaultEnabled,
                     onCheckedChange = { c -> viewModel.setPasswordVaultEnabled(c) },
                     leadingIcon = Icons.Default.VpnKey
                 )
+                if (settings.passwordNeverSaveHosts.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "已设为「不再提示保存」的网站：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        settings.passwordNeverSaveHosts.sorted().forEach { mutedHost ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = mutedHost,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    TextButton(onClick = { viewModel.removeNeverSavePasswordHost(mutedHost) }) {
+                                        Text("恢复提示", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = searchQuery,

@@ -87,7 +87,7 @@ interface WebEventListener {
     fun onVideoDetected(tabId: String, hasVideo: Boolean)
     fun onMediaSniffed(tabId: String, url: String, mimeHint: String = "")
     fun onPasswordSubmitted(tabId: String, host: String, username: String, password: String)
-    fun onPasswordFieldDetected(tabId: String, host: String)
+    fun onPasswordFieldDetected(tabId: String, host: String, userInitiated: Boolean = false)
     fun onScrollTranslateRequested(tabId: String)
     fun onRendererCrashed(tabId: String, didCrash: Boolean)
 }
@@ -156,7 +156,7 @@ class WebRuntimeRegistry(
     private val blockedExternalSchemes = HashSet<String>()
     @Volatile private var currentExternalAppMode: ExternalAppLaunchMode = ExternalAppLaunchMode.ASK
     @Volatile private var currentMediaSnifferEnabled: Boolean = false
-    @Volatile private var currentPasswordVaultEnabled: Boolean = false
+    @Volatile private var currentPasswordVaultEnabled: Boolean = true
     @Volatile private var currentAdBlockEnabled: Boolean = false
     @Volatile private var currentAdBlockExceptions: Set<String> = emptySet()
     private var defaultUserAgent: String = ""
@@ -347,6 +347,10 @@ class WebRuntimeRegistry(
 
     fun getExisting(tabId: String): AiSelectionWebView? = synchronized(lock) { liveViews[tabId] }
 
+    fun setPasswordVaultEnabled(enabled: Boolean) {
+        currentPasswordVaultEnabled = enabled
+    }
+
     fun injectPasswordVaultHook(tabId: String) {
         val (wv, incog) = synchronized(lock) { liveViews[tabId] to (tabMeta[tabId]?.isIncognito ?: true) }
         if (wv != null && !incog && currentPasswordVaultEnabled) {
@@ -394,6 +398,9 @@ class WebRuntimeRegistry(
         siteSettingsMap: Map<String, SiteSettings>,
         spaces: Map<String, SpaceData>
     ) {
+        currentExternalAppMode = settings.externalAppLaunchMode
+        currentMediaSnifferEnabled = settings.mediaSnifferEnabled
+        currentPasswordVaultEnabled = settings.passwordVaultEnabled
         synchronized(lock) {
             val maxCap = WebRuntimePolicy.maxLiveWebViews(context, settings.lowMemoryMode)
             evictIfNeededLocked(maxCap, exceptTabId = null)
@@ -559,10 +566,10 @@ class WebRuntimeRegistry(
                 }
 
                 @android.webkit.JavascriptInterface
-                fun foundPasswordField(host: String) {
+                fun foundPasswordField(host: String, userInitiated: Boolean) {
                     if (currentPasswordVaultEnabled && !isIncognito) {
                         android.os.Handler(Looper.getMainLooper()).post {
-                            listener.onPasswordFieldDetected(tabId, host)
+                            listener.onPasswordFieldDetected(tabId, host, userInitiated)
                         }
                     }
                 }
@@ -694,6 +701,19 @@ class WebRuntimeRegistry(
                 }
                 listener.onPageStarted(tabId, url)
                 listener.onNavigationStateChanged(tabId, view.canGoBack(), view.canGoForward(), url)
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String) {
+                if (currentPasswordVaultEnabled && !isIncognito && url.startsWith("http", ignoreCase = true)) {
+                    view.evaluateJavascript(PASSWORD_VAULT_HOOK_JS, null)
+                }
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                if (currentPasswordVaultEnabled && !isIncognito && url.startsWith("http", ignoreCase = true)) {
+                    view.evaluateJavascript(PASSWORD_VAULT_HOOK_JS, null)
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -1117,95 +1137,268 @@ class WebRuntimeRegistry(
             (function(){
               try {
                 if (!window.CsciVaultBridge) return;
+                function collectRoots(maxRoots){
+                  var roots = [document];
+                  var cap = maxRoots || 24;
+                  for (var i = 0; i < roots.length && roots.length < cap; i++) {
+                    var r = roots[i];
+                    var els;
+                    try { els = r.querySelectorAll('*'); } catch (_) { continue; }
+                    for (var j = 0; j < els.length && roots.length < cap; j++) {
+                      var el = els[j];
+                      var tn = el.tagName;
+                      if (tn === 'SVG' || tn === 'PATH' || tn === 'SCRIPT' || tn === 'STYLE') continue;
+                      if (el.shadowRoot) roots.push(el.shadowRoot);
+                    }
+                  }
+                  return roots;
+                }
+                function queryAllDeep(selector, scope){
+                  var out = [];
+                  if (scope && scope !== document && scope.querySelectorAll) {
+                    try {
+                      var scoped = scope.querySelectorAll(selector);
+                      for (var s = 0; s < scoped.length; s++) out.push(scoped[s]);
+                    } catch (_) {}
+                    if (out.length) return out;
+                  }
+                  var roots = collectRoots(20);
+                  for (var i = 0; i < roots.length; i++) {
+                    try {
+                      var list = roots[i].querySelectorAll(selector);
+                      for (var j = 0; j < list.length; j++) out.push(list[j]);
+                    } catch (_) {}
+                  }
+                  return out;
+                }
                 function isVisible(el){
                   if (!el) return false;
                   var r = el.getBoundingClientRect();
-                  return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+                  if (r.width <= 0 || r.height <= 0) return false;
+                  var st = getComputedStyle(el);
+                  return st.visibility !== 'hidden' && st.display !== 'none';
+                }
+                function isPasswordInput(el){
+                  return !!(el && el.tagName === 'INPUT' && (el.type || '').toLowerCase() === 'password');
+                }
+                function isLoginUsernameInput(el){
+                  if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return false;
+                  var type = (el.type || 'text').toLowerCase();
+                  if (type !== 'text' && type !== 'email' && type !== 'tel' && type !== '') return false;
+                  var ac = (el.getAttribute('autocomplete') || '').toLowerCase();
+                  if (ac.indexOf('username') >= 0 || ac.indexOf('email') >= 0 || type === 'email') return true;
+                  var hint = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '') + ' ' + (el.getAttribute('aria-label') || '')).toLowerCase();
+                  if (/search|query|keyword|coupon|captcha|otp|sms|verify|搜索|验证码/.test(hint)) return false;
+                  return /user|login|account|mail|email|phone|mobile|member|passport|uid|acct|账号|帐号|用户名|手机|邮箱|登录名/.test(hint);
                 }
                 function findUserInput(scope){
-                  var root = scope || document;
                   var selectors = [
                     'input[autocomplete*="username" i]',
+                    'input[autocomplete*="email" i]',
                     'input[type="email"]',
                     'input[name*="user" i]',
                     'input[name*="login" i]',
                     'input[name*="mail" i]',
                     'input[name*="phone" i]',
+                    'input[name*="mobile" i]',
                     'input[name*="account" i]',
                     'input[id*="user" i]',
                     'input[id*="login" i]',
                     'input[id*="mail" i]',
+                    'input[id*="phone" i]',
                     'input[type="tel"]',
                     'input[type="text"]'
                   ];
                   for (var i = 0; i < selectors.length; i++){
-                    var els = root.querySelectorAll(selectors[i]);
+                    var els = queryAllDeep(selectors[i], scope);
                     for (var j = 0; j < els.length; j++){
-                      if (isVisible(els[j]) && !els[j].disabled && !els[j].readOnly) return els[j];
+                      var el = els[j];
+                      if (isVisible(el) && !el.disabled && !el.readOnly && (el.value || '').trim().length >= 0) {
+                        var h = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.placeholder || '')).toLowerCase();
+                        if (/search|query|captcha|otp|sms|搜索|验证码/.test(h)) continue;
+                        return el;
+                      }
                     }
                   }
                   return null;
                 }
-                function findActivePassword(){
-                  var pws = document.querySelectorAll('input[type="password"]');
+                function findActivePassword(scope){
+                  var pws = queryAllDeep('input[type="password"]', scope);
                   for (var i = 0; i < pws.length; i++){
                     if (isVisible(pws[i]) && !pws[i].disabled && !pws[i].readOnly) return pws[i];
                   }
                   return pws.length ? pws[0] : null;
                 }
-                function checkPasswordField(){
+                function findVisibleLoginUsername(){
+                  var inputs = queryAllDeep('input[autocomplete*="username" i],input[autocomplete*="email" i],input[type="email"],input[type="text"],input[type="tel"]');
+                  for (var i = 0; i < inputs.length; i++){
+                    if (isVisible(inputs[i]) && isLoginUsernameInput(inputs[i])) return inputs[i];
+                  }
+                  return null;
+                }
+                function reportField(userInitiated){
                   var host = location.hostname || '';
                   if (!host) return;
+                  var now = Date.now();
+                  if (now - (window.__csciJustFilledAt || 0) < 1200) return;
                   var pw = findActivePassword();
-                  if (pw && isVisible(pw)) {
-                    var key = host + '|' + location.pathname;
+                  var hasVisiblePw = !!(pw && isVisible(pw));
+                  var hasVisibleUser = !hasVisiblePw && !!findVisibleLoginUsername();
+                  if (!hasVisiblePw && !hasVisibleUser) return;
+                  if (userInitiated) {
+                    if (now - (window.__csciLastUserTriggerAt || 0) < 900) return;
+                    window.__csciLastUserTriggerAt = now;
+                    window.CsciVaultBridge.foundPasswordField(host, true);
+                  } else {
+                    var key = host + '|' + location.pathname + '|' + (hasVisiblePw ? 'pw' : 'u');
                     if (window.__csciVaultReportedKey !== key) {
                       window.__csciVaultReportedKey = key;
-                      window.CsciVaultBridge.foundPasswordField(host);
+                      window.CsciVaultBridge.foundPasswordField(host, false);
                     }
                   }
+                }
+                function resolveUser(scope, pw){
+                  var userEl = findUserInput(scope || (pw && pw.form) || document);
+                  var u = userEl ? (userEl.value || '').trim() : '';
+                  if (!u && window.__csciLastUser && window.__csciLastUserHost === (location.hostname || '')) {
+                    u = window.__csciLastUser;
+                  }
+                  return u;
+                }
+                function capturePending(pw){
+                  try {
+                    if (!pw || !pw.value || pw.value.length < 1) return;
+                    if (Date.now() - (window.__csciJustFilledAt || 0) < 900) return;
+                    var host = location.hostname || '';
+                    if (!host) return;
+                    var user = resolveUser(pw.form || document, pw);
+                    window.__csciPendingCred = { host: host, user: user, pass: pw.value };
+                  } catch (_) {}
+                }
+                function sendCred(host, user, pass){
+                  if (!host || !pass || pass.length < 1) return;
+                  var sig = host + '|' + user + '|' + pass;
+                  if (window.__csciLastSavedSig === sig) return;
+                  window.__csciLastSavedSig = sig;
+                  window.__csciPendingCred = null;
+                  window.CsciVaultBridge.saveCred(host, user || '', pass);
                 }
                 function reportCred(scope){
                   try {
                     var host = location.hostname || '';
                     if (!host) return;
-                    var pw = (scope && scope.querySelector ? scope.querySelector('input[type="password"]') : null) || findActivePassword();
-                    if (!pw || !pw.value || pw.value.length < 1) return;
-                    var userEl = findUserInput(scope || pw.form || document);
-                    var user = userEl ? (userEl.value || '').trim() : '';
-                    var sig = host + '|' + user + '|' + pw.value;
-                    if (window.__csciLastSavedSig === sig) return;
-                    window.__csciLastSavedSig = sig;
-                    window.CsciVaultBridge.saveCred(host, user, pw.value);
+                    var pw = findActivePassword(scope) || findActivePassword();
+                    if (pw && pw.value && pw.value.length >= 1) {
+                      var user = resolveUser(scope || pw.form || document, pw);
+                      sendCred(host, user, pw.value);
+                      return;
+                    }
+                    flushPending();
                   } catch (_) {}
                 }
+                function flushPending(){
+                  try {
+                    var p = window.__csciPendingCred;
+                    if (!p || !p.pass) return;
+                    var host = location.hostname || '';
+                    if (p.host && p.host === host) {
+                      sendCred(p.host, p.user, p.pass);
+                    }
+                  } catch (_) {}
+                }
+                function getEventTarget(e){
+                  if (e && e.composedPath) {
+                    var path = e.composedPath();
+                    if (path && path.length) return path[0];
+                  }
+                  return e ? e.target : null;
+                }
                 if (window.__csciVaultHooked) {
-                  checkPasswordField();
+                  reportField(false);
                   return;
                 }
                 window.__csciVaultHooked = true;
-                checkPasswordField();
+                reportField(false);
+
+                function onUserDraft(e){
+                  var t = getEventTarget(e);
+                  if (!t || t.tagName !== 'INPUT') return;
+                  if (isPasswordInput(t)) {
+                    capturePending(t);
+                  } else if (isLoginUsernameInput(t) || ((t.type === 'text' || t.type === 'email' || t.type === 'tel') && t.form && t.form.querySelector('input[type="password"]'))) {
+                    var v = (t.value || '').trim();
+                    if (v && v.length <= 128) {
+                      window.__csciLastUser = v;
+                      window.__csciLastUserHost = location.hostname || '';
+                    }
+                  }
+                }
+                document.addEventListener('input', onUserDraft, true);
+                document.addEventListener('change', onUserDraft, true);
+                document.addEventListener('blur', onUserDraft, true);
+
                 document.addEventListener('submit', function(e){
                   reportCred(e.target);
                 }, true);
                 document.addEventListener('focusin', function(e){
-                  if (e.target && e.target.type === 'password') {
-                    checkPasswordField();
+                  var t = getEventTarget(e);
+                  if (isPasswordInput(t) || isLoginUsernameInput(t)) {
+                    reportField(true);
                   }
                 }, true);
                 document.addEventListener('keydown', function(e){
-                  if (e.key === 'Enter' && e.target && e.target.type === 'password') {
-                    reportCred(e.target.form || document);
+                  var t = getEventTarget(e);
+                  var isEnter = (e.key === 'Enter' || e.keyCode === 13 || e.which === 13);
+                  if (isEnter && isPasswordInput(t)) {
+                    reportCred(t.form || document);
                   }
                 }, true);
                 document.addEventListener('click', function(e){
-                  var btn = e.target && e.target.closest ? e.target.closest('button,input[type="submit"],[role="button"]') : null;
+                  var t = getEventTarget(e);
+                  if (!t) return;
+                  if (isPasswordInput(t) || isLoginUsernameInput(t)) {
+                    reportField(true);
+                    return;
+                  }
+                  var btn = t.closest ? t.closest('button,input[type="submit"],input[type="button"],[role="button"],a[class*="login" i],a[class*="submit" i],div[class*="login" i],div[class*="submit" i],div[class*="btn" i]') : null;
                   if (!btn) return;
-                  var t = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '')).toLowerCase();
-                  if (btn.type === 'submit' || /sign\s*in|log\s*in|login|submit|登录|登陆|提交|注册|继续|next/.test(t)) {
+                  var label = ((btn.innerText || btn.value || btn.getAttribute('aria-label') || '')).trim().toLowerCase();
+                  if (label.length > 40) return;
+                  if (/show|hide|eye|reveal|visibility|toggle|cancel|close|reset|forgot|captcha|显示|隐藏|切换|查看|取消|关闭|重置|忘记|验证码/.test(label)) return;
+                  var isSubmitText = /sign\s*in|log\s*in|login|signin|submit|continue|next|verify|confirm|done|go|登录|登陆|登入|提交|注册|继续|下一步|确定|确认|进入|验证|完成/.test(label);
+                  var inPwForm = !!(btn.form && btn.form.querySelector('input[type="password"]'));
+                  if (btn.type === 'submit' || isSubmitText || (inPwForm && btn.tagName === 'BUTTON')) {
                     reportCred(btn.form || document);
                   }
                 }, true);
+                window.addEventListener('pagehide', flushPending, true);
+                window.addEventListener('beforeunload', flushPending, true);
+
+                var lastHref = location.href;
+                function onRouteMaybeChanged(){
+                  if (location.href === lastHref) return;
+                  lastHref = location.href;
+                  window.__csciVaultReportedKey = '';
+                  setTimeout(function(){
+                    var pw = findActivePassword();
+                    if (!pw || !isVisible(pw)) flushPending();
+                    reportField(false);
+                  }, 500);
+                }
+                window.addEventListener('popstate', onRouteMaybeChanged, true);
+                ['pushState', 'replaceState'].forEach(function(fn){
+                  var orig = history[fn];
+                  if (typeof orig === 'function' && !orig.__csciWrapped) {
+                    var wrapped = function(){
+                      var ret = orig.apply(this, arguments);
+                      onRouteMaybeChanged();
+                      return ret;
+                    };
+                    wrapped.__csciWrapped = true;
+                    history[fn] = wrapped;
+                  }
+                });
+
                 var timer = null;
                 var obs = new MutationObserver(function(muts){
                   if (timer) return;
@@ -1215,7 +1408,7 @@ class WebRuntimeRegistry(
                     if (!added || !added.length) continue;
                     for (var j = 0; j < added.length; j++) {
                       var n = added[j];
-                      if (n.nodeType === 1 && (n.tagName === 'INPUT' || n.tagName === 'FORM' || (n.querySelector && n.querySelector('input[type="password"]')))) {
+                      if (n.nodeType === 1 && (n.tagName === 'INPUT' || n.tagName === 'FORM' || (n.querySelector && n.querySelector('input[type="password"],input[autocomplete*="username" i],input[type="email"]')))) {
                         maybeHasInput = true;
                         break;
                       }
@@ -1224,8 +1417,8 @@ class WebRuntimeRegistry(
                   if (!maybeHasInput) return;
                   timer = setTimeout(function(){
                     timer = null;
-                    checkPasswordField();
-                  }, 900);
+                    reportField(false);
+                  }, 600);
                 });
                 if (document.documentElement) {
                   obs.observe(document.documentElement, { childList: true, subtree: true });

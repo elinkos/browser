@@ -62,7 +62,9 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -104,6 +106,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -363,13 +367,14 @@ fun BrowserShellScreen(
                             )
                         }
 
-                        // One-tap built-in Password Vault autofill bar (positioned to avoid colliding with translation bar)
+                        // Built-in Password Vault autofill bar (positioned above bottom bar / IME and avoids translation bar)
                         ui.vaultAutofillOffer?.let { offer ->
                             val topAlign = ui.translationState.active && settings.bottomAddressBar
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                tonalElevation = 4.dp,
+                                tonalElevation = 6.dp,
+                                shadowElevation = 4.dp,
                                 modifier = Modifier
                                     .align(if (topAlign) Alignment.TopCenter else Alignment.BottomCenter)
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
@@ -377,26 +382,55 @@ fun BrowserShellScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
                                 ) {
-                                    Text(
-                                        text = "填入 ${offer.username.ifBlank { offer.host }} 的密码",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                    Icon(
+                                        imageVector = Icons.Default.VpnKey,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (offer.matchCount > 1) {
+                                                "发现 ${offer.matchCount} 个已保存账号"
+                                            } else {
+                                                "自动填入密码：${offer.username.ifBlank { offer.host }}"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = offer.host,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
                                     if (offer.matchCount > 1) {
-                                        val idx = (offer.matchIds.indexOf(offer.credentialId) + 1).coerceAtLeast(1)
-                                        TextButton(onClick = viewModel::cycleVaultAutofillOffer) {
-                                            Text("切换 $idx/${offer.matchCount}", style = MaterialTheme.typography.labelSmall)
+                                        Button(
+                                            onClick = viewModel::openVaultAutofillPicker,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Text("选择账号", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    } else {
+                                        Button(
+                                            onClick = viewModel::applyVaultAutofill,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                            modifier = Modifier.height(34.dp)
+                                        ) {
+                                            Text("填入", style = MaterialTheme.typography.labelSmall)
                                         }
                                     }
-                                    TextButton(onClick = viewModel::applyVaultAutofill) {
-                                        Text("填入")
-                                    }
-                                    IconButton(onClick = viewModel::dismissVaultAutofillOffer, modifier = Modifier.size(30.dp)) {
+                                    IconButton(onClick = viewModel::dismissVaultAutofillOffer, modifier = Modifier.size(32.dp)) {
                                         Icon(Icons.Default.Close, contentDescription = "关闭", modifier = Modifier.size(16.dp))
                                     }
                                 }
@@ -641,21 +675,138 @@ fun BrowserShellScreen(
         WebPermissionDialog(pending = pending, onDecision = viewModel::resolvePendingPermission)
     }
 
-    ui.pendingSavePassword?.let { save ->
+    ui.vaultAutofillOffer?.takeIf { it.showPicker }?.let { offer ->
         AlertDialog(
-            onDismissRequest = viewModel::dismissSavePassword,
-            title = { Text("保存账号密码？") },
+            onDismissRequest = viewModel::closeVaultAutofillPicker,
+            icon = { Icon(Icons.Default.VpnKey, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("选择要填入的账号") },
             text = {
-                Text(
-                    text = "检测到您在 ${save.host} 提交了登录表单（账号：${save.username.ifBlank { "未填写" }}）。\n是否加密保存到本机内置密码保险箱？",
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "在 ${offer.host} 检测到登录框，请选择以下已保存账号自动填入：",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
+                        items(offer.items, key = { it.id }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 3.dp)
+                                    .clickable { viewModel.applyVaultAutofillById(item.id) }
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.VpnKey,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.username.ifBlank { "(未填用户名)" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.host,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = "填入",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             },
             confirmButton = {
-                Button(onClick = viewModel::confirmSavePassword) { Text("保存") }
+                TextButton(onClick = {
+                    viewModel.closeVaultAutofillPicker()
+                    onNavigatePasswordVault()
+                }) { Text("管理密码箱") }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissSavePassword) { Text("暂不保存") }
+                TextButton(onClick = viewModel::closeVaultAutofillPicker) { Text("取消") }
+            }
+        )
+    }
+
+    ui.pendingSavePassword?.let { save ->
+        var editableUser by remember(save.host, save.username, save.plainPassword) { mutableStateOf(save.username) }
+        var showPassword by remember(save.host, save.username, save.plainPassword) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissSavePassword,
+            icon = { Icon(Icons.Default.VpnKey, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text(if (save.isUpdate) "更新已保存的密码？" else "记住账号密码？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "网站：${save.host}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = editableUser,
+                        onValueChange = { editableUser = it },
+                        label = { Text("账号 / 邮箱") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = save.plainPassword,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("密码") },
+                        singleLine = true,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPassword) "隐藏密码" else "显示密码"
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "将使用 Android Keystore 加密存储在本地密码箱中。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    TextButton(
+                        onClick = { viewModel.neverSavePasswordForHost(save.host) },
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                    ) {
+                        Text("此网站不再提示保存", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { viewModel.confirmSavePassword(editableUser) }) {
+                    Text(if (save.isUpdate) "更新" else "保存")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissSavePassword) { Text("暂不") }
             }
         )
     }
